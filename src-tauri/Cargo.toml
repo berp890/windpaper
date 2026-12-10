@@ -1,0 +1,49 @@
+[package]
+name = "windppaper"
+version = "0.1.0"
+description = "windppaper - animated wallpaper with desktop windows"
+authors = ["you"]
+edition = "2021"
+
+[lib]
+name = "windppaper_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-shell = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-autostart = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# For the terminal — async process spawn with stdout/stderr reading
+# sync — for tokio::sync::Mutex (Send futures)
+tokio = { version = "1", features = ["process", "io-util", "macros", "rt-multi-thread", "sync"] }
+# Real system stats for the task manager
+sysinfo = "0.32"
+# Win32 API for always-on-bottom (SetWindowPos with HWND_BOTTOM)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  # GetAsyncKeyState / GetKeyboardLayout / ToUnicodeEx — клавиатурный хук
+  # и пересылка символов с раскладкой активного окна
+  "Win32_UI_Input_KeyboardAndMouse",
+  # SetConsoleCtrlHandler — аварийное открепление обоев при Ctrl+C
+  "Win32_System_Console",
+  # PDH: реальная загрузка GPU для таск-менеджера ("\GPU Engine\Utilization")
+  "Win32_System_Performance",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Threading",
+  # SECURITY_ATTRIBUTES для CreateMutexW (один экземпляр приложения)
+  "Win32_Security",
+] }
+# На Windows user32.dll подключается через raw FFI — отдельный crate не нужен
+
+[features]
+# По умолчанию — кастомный протокол (tauri://localhost)
+custom-protocol = ["tauri/custom-protocol"]

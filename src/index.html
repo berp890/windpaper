@@ -1,0 +1,1991 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>windppaper</title>
+<!--
+  Tauri v2 automatically injects window.__TAURI_INTERNALS__.invoke() at startup.
+  We do not need the @tauri-apps/api npm package — we use internals directly.
+-->
+<script>
+// Convenient wrapper for calling Rust commands
+window.tauri_invoke = function(cmd, args) {
+  if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {
+    return window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+  }
+  return Promise.reject(new Error('Tauri internals not available (command: ' + cmd + ')'));
+};
+// Convenient wrapper for subscribing to events
+window.tauri_listen = function(event, handler) {
+  if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {
+    // In Tauri v2 subscription goes through plugin:event|listen
+    return window.__TAURI_INTERNALS__.invoke('plugin:event|listen', {
+      event: event,
+      target: { kind: 'Any' },
+      handler: window.__TAURI_INTERNALS__.transformCallback
+        ? window.__TAURI_INTERNALS__.transformCallback(handler)
+        : handler
+    }).then(function(id) {
+      return function unlisten() {
+        return window.__TAURI_INTERNALS__.invoke('plugin:event|unlisten', {
+          event: event,
+          id: id
+        });
+      };
+    });
+  }
+  return Promise.reject(new Error('Tauri internals not available (event: ' + event + ')'));
+};
+console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from the Tauri runtime...');
+</script>
+
+<style>
+  /* Styles unchanged to keep things compact — identical to the previous code */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* Native dropdowns (select) and scrollbars — dark instead of white */
+  :root { color-scheme: dark; }
+  /* Cursor is ALWAYS an arrow inside the app: Chromium no longer switches
+     to hand/grab/text/I-beam over buttons, sliders, inputs.
+     This removes the "arrow ↔ hand" flicker over the desktop icon layer
+     (which sets the arrow itself on every mouse move). Clicks
+     still work as usual — the cursor only affects rendering. */
+  *, *::before, *::after { cursor: default !important; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+  body { font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace; }
+  /* IMPORTANT: width/height 100% are MANDATORY. Canvas is a replaced element: with only
+     position:fixed; inset:0 it does NOT stretch to the viewport but stays
+     buffer size (innerWidth * quality scale) and pinned to the top-left
+     corner — because of this all new backgrounds drew "top-left only". The buffer
+     of the reduced render buffer, CSS stretches it across the whole screen. */
+  canvas#bg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; }
+  #smokeCanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; }
+  #shaderCanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: none; z-index: 0; }
+  #windows { position: fixed; inset: 0; pointer-events: none; z-index: 500; }
+  .win { position: absolute; pointer-events: auto; background: var(--win-bg, rgba(8,8,8,0.82)); backdrop-filter: blur(var(--win-blur, 20px)) saturate(1.3); border: 1px solid #2c2c2c; border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,0.85); color: #d0d0d0; display: flex; flex-direction: column; overflow: hidden; }
+  body { cursor: default; }
+  body.no-move .win-bar { cursor: default; }
+  body.no-move .win-close { cursor: pointer; }
+  .win.focused { border-color: #6a6a6a; box-shadow: 0 20px 60px rgba(0,0,0,0.95); }
+  .win.dragging { z-index: 600; box-shadow: 0 30px 80px rgba(0,0,0,0.95); border-color: #888; }
+  .win-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; background: var(--win-bar-bg, rgba(18,18,18,0.75)); border-bottom: 1px solid var(--win-accent-line, #222); cursor: grab; user-select: none; flex-shrink: 0; }
+  .win-title { font-size: 9px; letter-spacing: 1.6px; text-transform: uppercase; color: #666; display: flex; align-items: center; gap: 7px; }
+  .win-title::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--win-accent, #777); }
+  .win-close { background: none; border: none; color: #555; font-family: inherit; font-size: 13px; cursor: pointer; padding: 2px 5px; border-radius: 5px; }
+  .win-close:hover { background: rgba(200,60,60,0.2); color: #ff8888; }
+  body.no-move .win-close { color: #333 !important; cursor: not-allowed !important; }
+  .win-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; overflow: hidden; flex: 1; justify-content: center; align-items: center; min-height: 0; min-width: 0; }
+  .win-body.terminal-body { padding: 0 !important; justify-content: flex-start; }
+  .win-body.terminal-body .term-output {
+    flex: 1; overflow-y: auto; padding: 6px 8px;
+    font-family: 'JetBrains Mono', 'Consolas', monospace; font-size: 11px; line-height: 1.4;
+    color: #c0c0c0; background: rgba(0,0,0,0.4);
+    white-space: pre-wrap; word-break: break-all;
+  }
+  .term-line { padding: 0; min-height: 1em; }
+  .term-line.term-stderr { color: #ff8888; }
+  /* Current input line — right below the output, looks like the next terminal line */
+  .term-current-line {
+    display: flex; align-items: baseline; padding: 0 8px 6px;
+    background: rgba(0,0,0,0.4);
+    font-family: 'JetBrains Mono', 'Consolas', monospace; font-size: 11px; line-height: 1.4;
+  }
+  .term-prompt {
+    color: var(--win-accent, #8fd6ff); white-space: pre;
+  }
+  .term-input {
+    flex: 1; background: transparent; border: none; outline: none;
+    color: #e0e0e0; font-family: inherit; font-size: inherit; line-height: inherit;
+    caret-color: #fff;
+  }
+  .ascii-clock { white-space: pre; color: #e8e8e8; text-shadow: 0 0 10px rgba(255,255,255,0.18); margin: 0; }
+  .ascii-date { white-space: pre; color: #e8e8e8; text-shadow: 0 0 10px rgba(255,255,255,0.18); margin: 0; }
+  .settings-body { align-items: stretch !important; justify-content: flex-start !important; overflow-y: auto !important; gap: 10px !important; padding: 10px 12px 12px !important; }
+  /* Window scrollbar: thin, dark, in window color (var inherited from .win).
+     The white system scrollbar strip is no longer visible, and wheel scrolling
+     works as usual (in wallpaper mode the wheel is forwarded to the Rust hook). */
+  .settings-body, .term-output { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.22) transparent; }
+  .settings-body::-webkit-scrollbar, .term-output::-webkit-scrollbar { width: 8px; height: 8px; }
+  .settings-body::-webkit-scrollbar-track, .term-output::-webkit-scrollbar-track { background: transparent; }
+  .settings-body::-webkit-scrollbar-thumb, .term-output::-webkit-scrollbar-thumb { background: var(--win-accent-line, rgba(255,255,255,0.22)); border-radius: 8px; }
+  .settings-body::-webkit-scrollbar-thumb:hover, .term-output::-webkit-scrollbar-thumb:hover { background: var(--win-accent, rgba(255,255,255,0.45)); }
+  .settings-body::-webkit-scrollbar-corner, .term-output::-webkit-scrollbar-corner { background: transparent; }
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11px; color: #b0b0b0; }
+  .set-row select { background: var(--win-accent-dim, #0d0d0d); color: #ddd; border: 1px solid var(--win-accent-line, #333); border-radius: 6px; padding: 4px 8px; font-family: inherit; font-size: 11px; flex: 1; max-width: 150px; }
+  .set-row input[type="checkbox"] { accent-color: var(--win-accent, #999); width: 14px; height: 14px; cursor: pointer; }
+  .set-sep { height: 1px; background: #262626; margin: 2px 0; }
+  .cp-swatch-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #b0b0b0; }
+  .cp-swatch { width: 34px; height: 24px; border-radius: 5px; border: 1px solid #444; cursor: pointer; flex-shrink: 0; }
+  .cp-popup { position: fixed; z-index: 5000; background: rgba(16,16,16,0.98); border: 1px solid #444; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; width: 220px; }
+  .cp-sv { width: 200px; height: 120px; border-radius: 6px; cursor: crosshair; position: relative; }
+  .cp-cursor { position: absolute; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+  .cp-hue { width: 200px; height: 12px; border-radius: 6px; cursor: pointer; position: relative; background: linear-gradient(to right, #f00 0%, #ff0 17%, #0f0 33%, #0ff 50%, #00f 67%, #f0f 83%, #f00 100%); }
+  .cp-hue-cursor { position: absolute; top: -2px; width: 6px; height: 16px; background: #fff; border-radius: 3px; transform: translateX(-50%); pointer-events: none; }
+  .cp-hex-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #b0b0b0; }
+  .cp-hex-row input { flex: 1; background: #0d0d0d; color: #ccc; border: 1px solid #333; border-radius: 5px; padding: 4px 8px; outline: none; }
+  .bg-presets { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; }
+  .bg-preset { height: 22px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.15); cursor: pointer; }
+  .bg-speed-label { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #b0b0b0; }
+  .slider-generic { width: 100%; height: 3px; background: var(--win-accent-line, #333); border-radius: 3px; outline: none; cursor: pointer; margin-top: 4px; }
+  .slider-generic::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; background: var(--win-accent, #8fd6ff); border-radius: 50%; }
+  /* "Set as wallpaper" / "Normal mode" buttons — in window color.
+     Active button (the .on class) is filled with the accent entirely. */
+  .set-wallpaper-btn, .set-normal-btn { flex: 1; background: var(--win-accent-dim, #1e1e1e); border: 1px solid var(--win-accent-line, #444); color: #ddd; border-radius: 6px; padding: 6px; cursor: pointer; font-family: inherit; font-size: 11px; }
+  .set-wallpaper-btn.on, .set-normal-btn.on { background: var(--win-accent, #2a6fd1); border-color: var(--win-accent, #2a6fd1); color: #fff; }
+  .win-handle { position: absolute; width: 18px; height: 18px; z-index: 5; opacity: 0; transition: opacity 0.15s; pointer-events: none; }
+  body.manual-mode .win-handle { opacity: 0.55; pointer-events: auto; }
+  body.manual-mode .win:hover .win-handle { opacity: 0.9; }
+  .win-handle::after { content: ''; position: absolute; width: 7px; height: 7px; border-color: #aaa; border-style: solid; }
+  .win-handle.tl { left: 0; top: 0; cursor: nwse-resize; } .win-handle.tl::after { left: 3px; top: 3px; border-width: 2px 0 0 2px; }
+  .win-handle.tr { right: 0; top: 0; cursor: nesw-resize; } .win-handle.tr::after { right: 3px; top: 3px; border-width: 2px 2px 0 0; }
+  .win-handle.bl { left: 0; bottom: 0; cursor: nesw-resize; } .win-handle.bl::after { left: 3px; bottom: 3px; border-width: 0 0 2px 2px; }
+  .win-handle.br { right: 0; bottom: 0; cursor: nwse-resize; } .win-handle.br::after { right: 3px; bottom: 3px; border-width: 0 2px 2px 0; }
+  .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; font-size: 11px; }
+  .cal-head { text-align: center; color: #666; font-size: 9px; }
+  .cal-cell { text-align: center; padding: 3px 0; color: #c0c0c0; border-radius: 4px; }
+  .cal-cell.today { background: var(--win-accent, #2a6fd1); color: #fff; }
+  .cal-title { color: #e0e0e0; font-size: 12px; text-align: center; margin-bottom: 6px; }
+  .sys-row { display: flex; justify-content: space-between; font-size: 11px; padding: 4px 0; border-bottom: 1px solid #1a1a1a; }
+  .sys-label { color: #7a7a7a; } .sys-val { color: #e0e0e0; font-weight: 600; }
+  .sys-bar { height: 3px; background: #1e1e1e; border-radius: 3px; margin-top: 4px; }
+  .sys-bar-fill { height: 100%; background: #4caf50; border-radius: 3px; }
+  #ctxMenu { position: fixed; z-index: 2000; background: rgba(14,14,14,0.96); border: 1px solid #333; border-radius: 10px; padding: 6px; display: none; flex-direction: column; gap: 2px; min-width: 200px; }
+  #ctxMenu.show { display: flex; }
+  .ctx-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 7px; color: #c0c0c0; font-size: 12px; cursor: pointer; background: none; border: none; width: 100%; text-align: left; font-family: inherit; }
+  .ctx-item:hover { background: #252525; color: #fff; }
+</style>
+</head>
+<body class="">
+
+<canvas id="bg"></canvas>
+<canvas id="smokeCanvas"></canvas>
+<canvas id="shaderCanvas"></canvas>
+
+<!-- Diagnostics — shown only if something is wrong -->
+<div id="diag" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.9);color:#8fff9a;border:1px solid #2a2a2a;padding:20px 30px;font-family:Consolas,monospace;font-size:13px;z-index:9999;display:none;max-width:90%;white-space:pre-wrap;text-align:center;"></div>
+
+<div id="windows"></div>
+
+<div id="ctxMenu">
+  <button class="ctx-item" data-type="clock"><span class="ico">⏱</span> Clock + Date</button>
+  <button class="ctx-item" data-type="calendar"><span class="ico">📅</span> Calendar</button>
+  <button class="ctx-item" data-type="system"><span class="ico">📊</span> System Info</button>
+  <button class="ctx-item" data-type="terminal-cmd"><span class="ico">▶</span> Terminal · CMD</button>
+  <button class="ctx-item" data-type="terminal-ps"><span class="ico">▶</span> Terminal · PowerShell</button>
+  <button class="ctx-item" data-type="terminal"><span class="ico">▶</span> Terminal · Auto</button>
+  <button class="ctx-item" data-type="settings"><span class="ico">⚙</span> Settings</button>
+  <button class="ctx-item" data-type="background"><span class="ico">🌊</span> Background</button>
+</div>
+
+<script>
+// === Tauri API diagnostics ===
+(function diag() {
+  const log = (msg) => console.log('[diag] ' + msg);
+  log('UA: ' + navigator.userAgent);
+  log('Location: ' + location.href);
+  log('window.__TAURI_INTERNALS__: ' + (typeof window.__TAURI_INTERNALS__));
+
+  function checkTauri() {
+    if (!window.__TAURI_INTERNALS__) return 'NO window.__TAURI_INTERNALS__ (Tauri not running?)';
+    if (typeof window.__TAURI_INTERNALS__.invoke !== 'function') return 'internals present but invoke is not a function';
+    return 'OK — Tauri internals ready';
+  }
+  log('Tauri status: ' + checkTauri());
+
+  // 2 seconds after load — if Tauri has not appeared, show the diag block
+  window.addEventListener('load', () => {
+    setTimeout(() => {
+      const status = checkTauri();
+      if (status !== 'OK — Tauri internals ready') {
+        const el = document.getElementById('diag');
+        if (el) {
+          el.style.display = 'block';
+          el.textContent = 'Tauri: ' + status + '\n\nCheck the console (F12) for details.\nIf opened in a browser — the terminal runs in emulation mode.';
+        }
+      }
+    }, 2000);
+  });
+})();
+
+// ... ASCII FONTS (unchanged) ...
+const font = {
+'0':["00000000","00    00","00    00","00    00","00000000"],
+'1':["   11   ","   11   ","   11   ","   11   ","   11   "],
+'2':["22222222","      22","22222222","22      ","22222222"],
+'3':["33333333","      33","33333333","      33","33333333"],
+'4':["44    44","44    44","44444444","      44","      44"],
+'5':["55555555","55      ","55555555","      55","55555555"],
+'6':["66666666","66      ","66666666","66    66","66666666"],
+'7':["77777777","      77","      77","      77","      77"],
+'8':["88888888","88    88","88888888","88    88","88888888"],
+'9':["99999999","99    99","99999999","      99","99999999"],
+':':["   "," ● ","   "," ● ","   "]
+};
+const smallFont = {
+'A':["    AAAA    ","   AA  AA   ","  AA    AA  ","  AAAAAAAAA "," AA      AA ","AA        AA"],
+'B':["BBBBBBBB  ","BB     BB ","BBBBBBBB  ","BB     BB ","BB     BB ","BBBBBBBB  "],
+'C':[" CCCCCCCC ","CC        ","CC        ","CC        ","CC        "," CCCCCCCC "],
+'D':["DDDDDDD   ","DD    DD  ","DD     DD ","DD     DD ","DD    DD  ","DDDDDDD   "],
+'E':["EEEEEEEEEE","EE        ","EEEEEEEE  ","EE        ","EE        ","EEEEEEEEEE"],
+'F':["FFFFFFFFFF","FF        ","FFFFFFF   ","FF        ","FF        ","FF        "],
+'G':[" GGGGGGGG ","GG        ","GG   GGGG ","GG     GG ","GG     GG "," GGGGGGG  "],
+'H':["HH     HH ","HH     HH ","HHHHHHHHH ","HH     HH ","HH     HH ","HH     HH "],
+'I':["IIIIIIII","   II   ","   II   ","   II   ","   II   ","IIIIIIII"],
+'J':["JJJJJJJJ","     JJ ","     JJ ","JJ   JJ ","JJ   JJ "," JJJJJ  "],
+'L':["LL        ","LL        ","LL        ","LL        ","LL        ","LLLLLLLLLL"],
+'M':["MM       MM","MMM     MMM","MM MM MM MM","MM  MMM  MM","MM       MM","MM       MM"],
+'N':["NN      NN","NNN     NN","NN NN   NN","NN  NN  NN","NN   NN NN","NN     NNN"],
+'O':["  OOOOOO  "," OO    OO ","OO      OO","OO      OO"," OO    OO ","  OOOOOO  "],
+'P':["PPPPPPPP ","PP     PP","PPPPPPPP ","PP       ","PP       ","PP       "],
+'R':["RRRRRRRR ","RR     RR","RRRRRRRR ","RR  RR   ","RR   RR  ","RR    RR "],
+'S':[" SSSSSSS ","SS       "," SSSSSS  ","      SS ","      SS ","SSSSSSS  "],
+'T':["TTTTTTTTTT","    TT    ","    TT    ","    TT    ","    TT    ","    TT    "],
+'U':["UU      UU","UU      UU","UU      UU","UU      UU"," UU    UU ","  UUUUUU  "],
+'V':["VV      VV","VV      VV"," VV    VV "," VV    VV ","  VV  VV  ","   VVVV   "],
+'W':["WW      WW","WW      WW","WW  WW  WW","WW WW WW WW","WW WW WW WW"," WW      WW"],
+'X':["XX      XX"," XX    XX ","  XX  XX  ","  XX  XX  "," XX    XX ","XX      XX"],
+'Y':["YY      YY"," YY    YY ","  YYYYYY  ","    YY    ","    YY    ","    YY    "],
+'Z':["ZZZZZZZZZZ","       ZZ ","     ZZ   ","   ZZ     "," ZZ       ","ZZZZZZZZZZ"],
+' ':["      ","      ","      ","      ","      ","      "]
+};
+const digitFont = {
+'0':["  0000    "," 00  00   ","00    00  ","00    00  "," 00  00   ","  0000    "],
+'1':["   11     ","  111     "," 1111     ","   11     ","   11     "," 111111   "],
+'2':[" 222222   ","22    22  ","      22  ","  22222   "," 22       ","22222222  "],
+'3':[" 333333   ","33    33  ","   3333   ","      33  ","33    33  "," 333333   "],
+'4':["    444   ","   4444   ","  44 44   "," 44  44   ","444444444 ","     44   "],
+'5':["55555555  ","55        ","5555555   ","      55  ","55    55  "," 555555   "],
+'6':["  66666   "," 66       ","6666666   ","66     66 ","66     66 "," 666666   "],
+'7':["77777777  ","      77  ","     77   ","    77    ","   77     ","   77     "],
+'8':["  8888    "," 88  88   ","  8888    "," 88  88   "," 88  88   ","  8888    "],
+'9':["  9999    "," 99  99   "," 99  99   ","  999999  ","     99   ","  9999    "]
+};
+function asciiTime(str) {
+  let out = ['','','','',''];
+  for (let ch of str) if (font[ch]) for (let i = 0; i < 5; i++) out[i] += font[ch][i] + '  ';
+  return out.join('\n');
+}
+function asciiSmall(str) {
+  str = str.toUpperCase();
+  const lines = 6;
+  let out = Array.from({ length: lines }, () => '');
+  for (const ch of str) {
+    if (ch >= '0' && ch <= '9') {
+      const d = digitFont[ch];
+      for (let i = 0; i < lines; i++) out[i] += (d[i] || '          ') + '  ';
+    } else {
+      const L = smallFont[ch] || smallFont[' '];
+      for (let i = 0; i < lines; i++) out[i] += (L[i] || '          ') + '  ';
+    }
+  }
+  return out.join('\n');
+}
+function hexToRgb(hex) {
+  const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : null;
+}
+function rgbToHex(r, g, b) { return '#' + [r, g, b].map(v => Math.round(v).toString(16).padStart(2, '0')).join(''); }
+function rgbToHsv(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const d = max - min; let h = 0;
+  if (d !== 0) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60; if (h < 0) h += 360;
+  }
+  return [h, max === 0 ? 0 : d / max, max];
+}
+function hsvToRgb(h, s, v) {
+  h = ((h % 360) + 360) % 360;
+  const c = v * s; const x = c * (1 - Math.abs(((h / 60) % 2) - 1)); const m = v - c;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; }
+  else if (h < 180) { g = c; b = x; } else if (h < 240) { g = x; b = c; }
+  else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+
+// ... BACKGROUND ...
+const canvas = document.getElementById('bg');
+const ctx = canvas.getContext('2d');
+const smokeCanvas = document.getElementById('smokeCanvas');
+const gl = smokeCanvas.getContext('webgl2') || smokeCanvas.getContext('webgl');
+let bgMode = 'smoke', showCircles = true, particleEnabled = false, particles = [], lastParticleTime = 0;
+let interactive = true, autoLayout = true, windowBlur = 20;
+// Window background color and visibility (Settings → "Window color" + "Color visibility"):
+// previously the window background was always gray rgba(8,8,8,0.82) and never changed
+let winColor = '#080808', winTint = 82;
+let loop2dRunning = false, smokeRunning = false;
+
+// --- WALLPAPER QUALITY (global + per-mode override from the background window) ---
+window.__wallFps = 60; window.__wallScale = 1; window.__wpWallpaperMode = false;
+// Shader modes have their OWN limits (window.__shFps/__shScale/__shOct):
+// clouds/sky eat up to ~72 noise samples per pixel, they need more aggressive
+// downsampling than smoke. The render buffer is smaller — CSS stretches it for free.
+window.__shFps = 60; window.__shScale = 1; window.__shOct = 4;
+const WALL_QUALITY = { eco: { scale: 0.5, fps: 30 }, normal: { scale: 0.75, fps: 30 }, high: { scale: 1, fps: 60 } };
+const SHADER_WALL_QUALITY = { eco: { scale: 0.35, fps: 24 }, normal: { scale: 0.5, fps: 30 }, high: { scale: 0.75, fps: 60 } };
+let wallQuality = 'normal';
+
+// --- PER-MODE BACKGROUND SETTINGS (each background — its own colors, speed and presets) ---
+// bgSettings[mode] is stored separately for each mode and goes into
+// saveState as a single object. Smoke has 4 palette colors (compatibility with
+// old settings: palette/smokeSpeed migrate into bgSettings.smoke), for
+// shader modes — scene colors (c1..c4, as many as it has) + speed
+// animation + its OWN 6 presets (bgSettings[mode].presets).
+const BG_SETTINGS_DEFAULTS = {
+  smoke: { speed: 0.30 },
+  R: {}, C: {}, B: {},
+  // c3/c4 — extra scene colors (cloud light, stars, peaks, glow),
+  // were previously hardcoded as constants in the shader and not configurable
+  clouds: { c1: '#DDAF9E', c2: '#243555', c3: '#FFEDDB', speed: 1.0 },
+  aurora: { c1: '#34EDBA', c2: '#4C3289', c3: '#D9E6FF', c4: '#B3CCFF', speed: 1.0 },
+  nebula: { c1: '#D7A1F5', c2: '#222454', c3: '#FFF5FF', c4: '#D9C7FF', speed: 1.0 },
+  flows:  { c1: '#75CEF4', c2: '#293B56', c3: '#E0F5FF', speed: 1.0 },
+  ink:    { c1: '#B786B1', c2: '#301F39', speed: 1.0 },
+  sky:    { c1: '#A7CFEF', c2: '#3E7CC0', c3: '#FFFFFF', c4: '#1A1A0F', speed: 1.0 }
+};
+let bgSettings = JSON.parse(JSON.stringify(BG_SETTINGS_DEFAULTS));
+function bgSetting(mode) { if (!bgSettings[mode]) bgSettings[mode] = JSON.parse(JSON.stringify(BG_SETTINGS_DEFAULTS[mode] || {})); return bgSettings[mode]; }
+function updateQualityForMode() {
+  // Quality is global (Settings → "Wallpaper quality"): in wallpaper mode — the chosen one,
+  // in normal windowed mode — full render. Shader scenes have their OWN, more aggressive
+  // limit table (SHADER_WALL_QUALITY) and its own noise octave count (FBM_OCT).
+  const qName = (window.__wpWallpaperMode === true) ? wallQuality : null;
+  const qs = qName ? (WALL_QUALITY[qName] || WALL_QUALITY.normal) : { scale: 1, fps: 60 };
+  const qsh = qName ? (SHADER_WALL_QUALITY[qName] || SHADER_WALL_QUALITY.normal) : { scale: 1, fps: 60 };
+  window.__wallFps = qs.fps; window.__wallScale = qs.scale;
+  window.__shFps = qsh.fps; window.__shScale = qsh.scale;
+  // Noise octaves of shader scenes: eco=2 / normal=3 / high=4 (compile-time define)
+  window.__shOct = qName === 'high' ? 4 : (qName === 'normal' ? 3 : 2);
+  resizeSmoke(); resizeShader();
+}
+function applyWallQuality() {
+  updateQualityForMode();
+  // Quality change = different noise octave count (compile-time) → rebuild
+  // of the current shader mode program. A rare event (~50ms), the loop lives on.
+  try { if (isShaderMode(bgMode) && sprog) applyShaderMode(bgMode); } catch (e) {}
+}
+const cx = () => canvas.width / 2; const cy = () => canvas.height / 2;
+function resize2d() { canvas.width = innerWidth; canvas.height = innerHeight; }
+function resizeSmoke() { if (!gl) return; const dpr = Math.min(window.devicePixelRatio || 1, 1.5) * (window.__wallScale || 1); smokeCanvas.width = Math.max(2, Math.floor(innerWidth * dpr)); smokeCanvas.height = Math.max(2, Math.floor(innerHeight * dpr)); gl.viewport(0, 0, smokeCanvas.width, smokeCanvas.height); if (typeof applyGlState === 'function') applyGlState(); }
+const contours = [{r:80,p:[]},{r:150,p:[]},{r:220,p:[]}];
+function createRandom() { contours.forEach(c => { c.p = []; for (let i = 0; i < 2; i++) c.p.push({a: Math.random()*Math.PI*2, s: (Math.random()*0.015+0.005)*(Math.random()<0.5?-1:1)}); }); }
+let cubeV = [], cubeE = [], rotX = 0, rotY = 0;
+function createCube(size = 120) { cubeV = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]].map(p => ({x:p[0]*size, y:p[1]*size, z:p[2]*size})); cubeE = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]]; }
+let bounce = [];
+function createBounce() { bounce = []; for (let i = 0; i < 20; i++) bounce.push({x:Math.random()*canvas.width, y:Math.random()*canvas.height, vx:(Math.random()*2+1)*(Math.random()<0.5?-1:1), vy:(Math.random()*2+1)*(Math.random()<0.5?-1:1)}); }
+function drawNet(p) { ctx.strokeStyle = '#666'; for (let i = 0; i < p.length; i++) for (let j = i+1; j < p.length; j++) { ctx.beginPath(); ctx.moveTo(p[i].x, p[i].y); ctx.lineTo(p[j].x, p[j].y); ctx.stroke(); } }
+function drawWireframe(p) { ctx.strokeStyle = '#666'; cubeE.forEach(e => { const a = p[e[0]], b = p[e[1]]; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }); }
+function drawCircles(p) { if (!showCircles) return; ctx.fillStyle = 'white'; p.forEach(pt => { ctx.beginPath(); ctx.arc(pt.x, pt.y, 5, 0, Math.PI*2); ctx.fill(); }); }
+function updateParticles(f) { const k = f || 1; const alive = []; particles.forEach(p => { p.life -= 0.02 * k; if (p.life <= 0) return; for (let i = 0; i < 3; i++) { p.points[i].x += p.vel[i].x * k; p.points[i].y += p.vel[i].y * k; } ctx.globalAlpha = p.life; ctx.beginPath(); ctx.moveTo(p.points[0].x, p.points[0].y); ctx.lineTo(p.points[1].x, p.points[1].y); ctx.lineTo(p.points[2].x, p.points[2].y); ctx.closePath(); ctx.stroke(); ctx.globalAlpha = 1; alive.push(p); }); particles = alive; }
+function rotate(p) { let {x,y,z} = p; let cX = Math.cos(rotX), sX = Math.sin(rotX); let y1 = y*cX - z*sX, z1 = y*sX + z*cX; y = y1; z = z1; let cY = Math.cos(rotY), sY = Math.sin(rotY); let x1 = x*cY + z*sY, z2 = -x*sY + z*cY; return {x:x1, y, z:z2}; }
+function project(p) { const d = 500, s = d/(d+p.z); return {x: cx()+p.x*s, y: cy()+p.y*s}; }
+let last2dFrame = 0;
+function loop2d() { if (bgMode === 'smoke') { loop2dRunning = false; return; } loop2dRunning = true;
+  const real = performance.now(); const minFrame = 1000 / (window.__wallFps || 60);
+  // Frames between thresholds are skipped (limit comes from window.__wallFps),
+  // animation speed is compensated by factor f over the real delta
+  if (last2dFrame && real - last2dFrame < minFrame - 1.5) { requestAnimationFrame(loop2d); return; }
+  const f = last2dFrame ? Math.min(4, Math.max(0.1, (real - last2dFrame) / 16.7)) : 1;
+  last2dFrame = real;
+  if (window.__wpPaused) { requestAnimationFrame(loop2d); return; }
+  ctx.clearRect(0, 0, canvas.width, canvas.height); let pts = []; if (bgMode === 'R') { contours.forEach(c => { if (showCircles) { ctx.strokeStyle = '#222'; ctx.beginPath(); ctx.arc(cx(), cy(), c.r, 0, Math.PI*2); ctx.stroke(); } c.p.forEach(p => { p.a += p.s * f; pts.push({x: cx()+c.r*Math.cos(p.a), y: cy()+c.r*Math.sin(p.a)}); }); }); drawNet(pts); drawCircles(pts); } else if (bgMode === 'C') { rotX += 0.005 * f; rotY += 0.008 * f; const proj = cubeV.map(v => project(rotate(v))); drawWireframe(proj); drawCircles(proj); } else if (bgMode === 'B') { bounce.forEach(p => { p.x += p.vx * f; p.y += p.vy * f; if (p.x < 0 || p.x > canvas.width) p.vx *= -1; if (p.y < 0 || p.y > canvas.height) p.vy *= -1; pts.push(p); }); drawNet(pts); drawCircles(pts); } updateParticles(f); requestAnimationFrame(loop2d); }
+const VS = `attribute vec2 a_pos; void main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }`;
+const FS = `precision highp float; uniform float u_time; uniform vec2 u_resolution; uniform vec3 u_dark; uniform vec3 u_mid; uniform vec3 u_bright; uniform vec3 u_white; vec4 permute(vec4 x){ return mod(((x*34.0)+1.0)*x, 289.0); } vec2 fade2(vec2 t){ return t*t*t*(t*(t*6.0-15.0)+10.0); } float perlin2d(vec2 P){ vec4 Pi = floor(P.xyxy) + vec4(0.0, 0.0, 1.0, 1.0); vec4 Pf = fract(P.xyxy) - vec4(0.0, 0.0, 1.0, 1.0); Pi = mod(Pi, 289.0); vec4 ix = Pi.xzxz; vec4 iy = Pi.yyww; vec4 fx = Pf.xzxz; vec4 fy = Pf.yyww; vec4 i = permute(permute(ix) + iy); vec4 gx = 2.0 * fract(i * 0.024390243902439025) - 1.0; vec4 gy = abs(gx) - 0.5; vec4 tx = floor(gx + 0.5); gx = gx - tx; vec2 g00 = vec2(gx.x, gy.x); vec2 g10 = vec2(gx.y, gy.y); vec2 g01 = vec2(gx.z, gy.z); vec2 g11 = vec2(gx.w, gy.w); vec4 norm = inversesqrt(vec4(dot(g00,g00), dot(g10,g10), dot(g01,g01), dot(g11,g11))); g00 *= norm.x; g10 *= norm.y; g01 *= norm.z; g11 *= norm.w; float n00 = dot(g00, vec2(fx.x, fy.x)); float n10 = dot(g10, vec2(fx.y, fy.y)); float n01 = dot(g01, vec2(fx.z, fy.z)); float n11 = dot(g11, vec2(fx.w, fy.w)); vec2 fade_xy = fade2(vec2(fx.x, fy.x)); vec2 n_x = mix(vec2(n00, n01), vec2(n10, n11), fade_xy.x); float n_xy = mix(n_x.x, n_x.y, fade_xy.y); return 2.2 * n_xy; } float fbm(vec2 p){ return perlin2d(p) * 0.66 + perlin2d(p * 2.1) * 0.34; } void main(){ vec2 uv = gl_FragCoord.xy / u_resolution.xy; float time = u_time * 0.0022; float FREQ = 2.4; float warp = 2.2; vec2 p = uv * FREQ; float qx = fbm(p + vec2(time, -time * 0.6)); float qy = fbm(p + vec2(-time * 0.7, time * 0.8)); float n = fbm(p + warp * vec2(qx, qy) + vec2(time * 0.5, -time * 0.3)); n = (n + 1.0) * 0.5; float pulse = sin(time * 2.0 + n * 6.0); n = n * (0.92 + 0.08 * pulse); float b = 1.0 / (1.0 + exp(-18.0 * (n - 0.45))); b = pow(b, 1.15); vec3 col; if (b < 0.35) { col = mix(u_dark, u_mid, b / 0.35); } else if (b < 0.65) { col = u_mid; } else if (b < 0.8) { col = mix(u_mid, u_bright, (b - 0.65) / 0.15); } else { col = mix(u_bright, u_white, min(1.0, (b - 0.8) / 0.2)); } gl_FragColor = vec4(col, 1.0); }`;
+let glProgram = null, uTime, uRes, uDark, uMid, uBright, uWhite;
+const smokePalette = { dark: [2,20,50], mid: [30,107,255], bright: [143,214,255], white: [255,255,255] };
+let smokeSpeed = 1.20 * 0.25, smokeTime = 0, smokeLast = 0, smokeFrameLast = 0;
+function initSmoke() { if (!gl) return false; function compile(type, src) { const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh); return gl.getShaderParameter(sh, gl.COMPILE_STATUS) ? sh : null; } const vs = compile(gl.VERTEX_SHADER, VS); const fs = compile(gl.FRAGMENT_SHADER, FS); if (!vs || !fs) return false; glProgram = gl.createProgram(); gl.attachShader(glProgram, vs); gl.attachShader(glProgram, fs); gl.linkProgram(glProgram); if (!gl.getProgramParameter(glProgram, gl.LINK_STATUS)) return false; const aPosLoc = gl.getAttribLocation(glProgram, 'a_pos'); const quadBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW); uTime = gl.getUniformLocation(glProgram, 'u_time'); uRes = gl.getUniformLocation(glProgram, 'u_resolution'); uDark = gl.getUniformLocation(glProgram, 'u_dark'); uMid = gl.getUniformLocation(glProgram, 'u_mid'); uBright = gl.getUniformLocation(glProgram, 'u_bright'); uWhite = gl.getUniformLocation(glProgram, 'u_white'); window.applyGlState = function() { gl.useProgram(glProgram); gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.enableVertexAttribArray(aPosLoc); gl.vertexAttribPointer(aPosLoc, 2, gl.FLOAT, false, 0, 0); syncSmokeUniforms(); }; return true; }
+function syncSmokeUniforms() { if (!gl || !glProgram) return; gl.uniform3f(uDark, smokePalette.dark[0]/255, smokePalette.dark[1]/255, smokePalette.dark[2]/255); gl.uniform3f(uMid, smokePalette.mid[0]/255, smokePalette.mid[1]/255, smokePalette.mid[2]/255); gl.uniform3f(uBright, smokePalette.bright[0]/255, smokePalette.bright[1]/255, smokePalette.bright[2]/255); gl.uniform3f(uWhite, smokePalette.white[0]/255, smokePalette.white[1]/255, smokePalette.white[2]/255); }
+function renderSmoke() { if (!gl || !glProgram || bgMode !== 'smoke') { smokeRunning = false; return; }
+  // Freeze when the window is hidden/covered — save CPU/GPU
+  if (document.hidden || window.__wpPaused) { smokeRunning = false; smokeLast = 0; return; }
+  smokeRunning = true;
+  const real = performance.now();
+  // Frame limit window.__wallFps. Animation time is computed from the REAL
+  // the delta between rendered frames, so the smoke speed does not change.
+  const minFrame = 1000 / (window.__wallFps || 60);
+  if (smokeFrameLast && real - smokeFrameLast < minFrame - 1.5) { requestAnimationFrame(renderSmoke); return; }
+  smokeFrameLast = real;
+  if (!smokeLast) smokeLast = real; smokeTime += (real - smokeLast) * smokeSpeed; smokeLast = real; gl.uniform1f(uTime, smokeTime); gl.uniform2f(uRes, smokeCanvas.width, smokeCanvas.height); gl.drawArrays(gl.TRIANGLES, 0, 6); requestAnimationFrame(renderSmoke); }
+
+// Resume rendering when the window is visible again
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || window.__wpPaused) return;
+  if (bgMode === 'smoke' && !smokeRunning) {
+    smokeLast = 0;
+    renderSmoke();
+  }
+  // Shader mode: restart the rAF loop after the window is unhidden
+  if (isShaderMode(bgMode) && !shaderRunning && sgl && sprog && !sglLost) {
+    applyShaderMode(bgMode);
+  }
+  // rAF loops (cpuMeter/tickFps) stopped on pause are restarted
+  // via resume hooks — each guarded against double start
+  var hooks = window.__wpResumeHooks || [];
+  for (var i = 0; i < hooks.length; i++) {
+    try { hooks[i](); } catch (e) {}
+  }
+});
+
+// ============ SHADER BACKGROUND MODES (Clouds/Aurora/Nebula/...) ============
+// Took the shader scenes from the user's webgl-background.html and reworked:
+// 1) ONE WebGL context (shaderCanvas). In the original, preview cards were drawn
+//    A SECOND 280x144 context — that is what crashed the browser. The preview is now CSS-
+//    gradients in the background panel — zero GPU.
+// 2) NO location.reload() on webglcontextrestored — the original reloaded
+//    the page in a loop (context lost → reload → lost again → crash).
+//    Instead I rebuild the program in place.
+// 3) THE PROGRAM IS BUILT FOR A SPECIFIC MODE: the fragment shader contains
+//    ONLY the function of the selected scene. In the original all 6 scenes lived in one
+//    shader via if (u_modeA == i) — the ANGLE/D3D driver unrolls such
+//    branch into a constant and evaluates ALL 6 scenes every frame (one scene — up to 5
+//    fbm octaves). One scene per frame = ~6x less GPU.
+// 4) Palette — uniforms u_c1/u_c2 (configurable colors instead of constants),
+//    its own for EACH mode (bgSettings).
+// 5) FPS limit/pause/scale — their OWN for shader scenes (window.__shFps/
+//    __shScale/__shOct from SHADER_WALL_QUALITY — more aggressive than smoke:
+//    clouds/sky eat dozens of noise samples per pixel), the noise octave count
+//    depends on quality (compile-time FBM_OCT), speed — per-mode
+//    bgSettings[mode].speed.
+
+const SHADER_MODES = ['clouds', 'aurora', 'nebula', 'flows', 'ink', 'sky'];
+function isShaderMode(m) { return SHADER_MODES.indexOf(m) !== -1; }
+
+const shaderCanvas = document.getElementById('shaderCanvas');
+const sgl = shaderCanvas.getContext('webgl2') || shaderCanvas.getContext('webgl');
+
+const SH_VERT = 'attribute vec2 a_pos; void main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }';
+
+// Common code: shader helpers (shared by all scenes)
+const SH_HEAD = `
+precision highp float;
+uniform vec2  u_res;
+uniform float u_time;
+uniform vec2  u_par;
+uniform vec3  u_c1;   /* bright accent color of the mode */
+uniform vec3  u_c2;   /* dark background color of the mode    */
+uniform vec3  u_c3;   /* extra scene color (cloud light / stars / peaks) */
+uniform vec3  u_c4;   /* second extra scene color (stars 2 / glow)   */
+
+float g_aspect = 1.8;
+
+float hash21(vec2 p){
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p){
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+/* Octave count — compile-time define (FBM_OCT), the program is rebuilt on
+   quality change: high=4 / normal=3 / eco=2. The loop is unrolled by the compiler
+   a constant, the GPU pays only for the chosen octaves */
+float fbm(vec2 p){
+  float v = 0.0;
+  float a = 0.5;
+  mat2 m = mat2(0.80, 0.60, -0.60, 0.80);
+  for (int i = 0; i < FBM_OCT; i++){
+    v += a * vnoise(p);
+    p = m * p * 2.02;
+    a *= 0.5;
+  }
+  return v;
+}
+/* Cheap fbm — 2 octaves, for the far cloud layer (details are invisible there) */
+float fbm2o(vec2 p){
+  float v = vnoise(p);
+  p = mat2(0.80, 0.60, -0.60, 0.80) * p * 2.02;
+  return v + 0.5 * vnoise(p);
+}
+float stars(vec2 uv, float t, float density, float scale){
+  vec2 g = floor(uv * scale);
+  vec2 f = fract(uv * scale);
+  float h = hash21(g);
+  float on = step(1.0 - density, h);
+  vec2 sp = vec2(hash21(g + 1.37), hash21(g + 2.71)) * 0.8 + 0.1;
+  float d = length(f - sp);
+  float tw = 0.5 + 0.5 * sin(t * (1.5 + h * 4.0) + h * 6.2831);
+  return on * (1.0 - smoothstep(0.0, 0.10, d)) * (0.35 + 0.65 * tw);
+}
+/* puffy cloud generator (shared by clouds and sky). PUFF_ON — fine
+   "fluffiness" (frequency 5.2): off on eco/normal — at reduced
+   buffer resolution it is sub-pixel, but eats ~20% of the pixel cost */
+float cloudMap(vec2 p, float t){
+  float q1 = fbm(p + vec2(t * 0.050, -t * 0.010));
+  float q2 = fbm(p * 1.4 + q1 * 1.6 + vec2(-t * 0.030, t * 0.012) + 3.7);
+  float mask = fbm(p * 0.55 + vec2(13.1, 7.7) + q2 * 0.4);
+  float maskG = smoothstep(0.38, 0.64, mask);
+  float base = fbm(p * 1.15 + q2 * 1.8);
+  float billow = 1.0 - abs(2.0 * fbm(p * 2.6 + q1 * 1.8 + vec2(3.1, -t * 0.02)) - 1.0);
+  float shape = base * 0.55 + billow * base * 0.55;
+#if PUFF_ON
+  float puff = 1.0 - abs(2.0 * fbm(p * 5.2 + q2 * 2.4 + vec2(-1.7, t * 0.03)) - 1.0);
+  shape += puff * base * 0.22;
+#endif
+  return shape * (0.30 + 0.80 * maskG);
+}
+/* far cloud layer: 4 cheap fbm2o instead of 6 full fbm — 3x cheaper,
+   the difference from cloudMap is visually indistinguishable thanks to softness and distance */
+float cloudMapL(vec2 p, float t){
+  float q1 = fbm2o(p + vec2(t * 0.050, -t * 0.010));
+  float mask = fbm2o(p * 0.55 + vec2(13.1, 7.7) + q1 * 0.35);
+  float maskG = smoothstep(0.38, 0.64, mask);
+  float base = fbm2o(p * 1.15 + q1 * 1.5);
+  float billow = 1.0 - abs(2.0 * fbm2o(p * 2.6 + q1 * 1.8 + vec2(3.1, -t * 0.02)) - 1.0);
+  return (base * 0.66 + billow * base * 0.44) * (0.30 + 0.80 * maskG);
+}
+`;
+
+// Scenes (one compiles into the shader at a time). u_c1/u_c2 — the mode palette.
+const SH_SCENES = {
+clouds: `
+vec3 sceneMain(vec2 uv, float t){
+  float rx = uv.x / g_aspect;
+  vec3 sky = mix(u_c1 * 0.35, u_c2, smoothstep(-0.10, 1.05, uv.y));
+  vec2 p = uv * vec2(1.5, 1.9);
+  float dfar = cloudMapL(p * 1.75 + vec2(8.2, 2.5) + vec2(t * 0.014, 0.0), t);
+  float dfD = smoothstep(0.46, 0.97, dfar);
+  vec3 farCol = mix(u_c2 * 1.55, u_c1 * 0.60, 0.55);
+  vec3 col = mix(sky, farCol, dfD * 0.55);
+  vec2 pn = p + vec2(t * 0.022, 0.0);
+  float d = cloudMap(pn, t);
+  float dl = cloudMap(pn + vec2(0.22, 0.42), t);
+  float dn = smoothstep(0.36, 0.92, d);
+  float lit = clamp(0.55 + (d - dl) * 3.6, 0.0, 1.0);
+  vec3 cShadow = u_c2 * 1.30 + u_c1 * 0.10;
+  vec3 cLit = mix(u_c1, u_c3, 0.45);
+  vec3 cloudCol = mix(cShadow, cLit, lit);
+  col = mix(col, cloudCol, dn * 0.95);
+  col += u_c1 * 0.22 * exp(-4.0 * length(vec2(rx, uv.y) - vec2(0.5, 0.0)));
+  return col;
+}
+`,
+aurora: `
+vec3 sceneMain(vec2 uv, float t){
+  float rx = uv.x / g_aspect;
+  vec3 col = mix(vec3(0.012, 0.016, 0.045), u_c2 * 0.23, smoothstep(0.0, 1.2, uv.y));
+  col += u_c3 * stars(uv, t, 0.12, 80.0) * 0.75;
+  col += u_c4 * stars(uv + 7.31, t * 0.8, 0.07, 46.0) * 0.45;
+  float aur = 0.0;
+  float hueSum = 0.0;
+  for (int i = 0; i < 4; i++){
+    float fi = float(i);
+    float sway = sin(rx * (2.2 + fi * 0.9) + t * (0.22 + fi * 0.06) + fi * 1.9) * 0.085;
+    float wob = (fbm(vec2(rx * 2.6 + t * 0.05, fi * 4.7 + t * 0.02)) - 0.5) * 0.45;
+    float y0 = 0.40 + fi * 0.13 + sway + wob;
+    float d = uv.y - y0;
+    float band = exp(-d * d * (60.0 - fi * 9.0));
+    float curt = fbm(vec2(uv.x * (7.0 + fi * 2.5) + t * (0.10 + fi * 0.04), uv.y * 1.3 - t * 0.05));
+    curt = pow(max(curt * 1.4 - 0.18, 0.0), 1.6);
+    float c = band * curt;
+    aur += c;
+    hueSum += c * (0.12 + fi * 0.24);
+  }
+  aur = clamp(aur, 0.0, 1.5);
+  float hf = clamp(hueSum / max(aur, 0.0001), 0.0, 1.0);
+  vec3 acol = mix(u_c1, u_c2, hf);
+  acol = mix(acol, u_c2 * 1.25, smoothstep(0.55, 1.15, uv.y) * 0.6);
+  col += acol * aur * 0.9;
+  float rays = fbm(vec2(uv.x * 7.0, t * 0.30));
+  col += u_c1 * aur * smoothstep(0.40, 0.90, rays) * 0.30;
+  col += u_c2 * 0.10 * smoothstep(0.5, 1.3, uv.y);
+  return col;
+}
+`,
+nebula: `
+vec3 sceneMain(vec2 uv, float t){
+  float rx = uv.x / g_aspect;
+  vec3 col = mix(u_c2 * 0.5, u_c2 * 1.2, smoothstep(0.0, 1.0, uv.y));
+  vec2 p = uv * 2.3;
+  float q1 = fbm(p + vec2(t * 0.018, -t * 0.012));
+  float q2 = fbm(p * 1.7 + q1 * 1.9 + vec2(5.2 - t * 0.015, 1.3 + t * 0.010));
+  float n = fbm(p * 1.35 + vec2(q2) * 2.3 + vec2(t * 0.008, t * 0.005));
+  float neb = smoothstep(0.28, 0.88, n);
+  float bright = clamp(smoothstep(0.50, 1.05, n + q1 * 0.30), 0.0, 1.0);
+  vec3 ncol = mix(u_c2 * 1.35, u_c1, bright);
+  ncol = mix(ncol, u_c1 * 1.25, bright * bright * 0.55);
+  col = mix(col, ncol, neb * 0.95);
+  float dust = fbm(p * 2.4 + vec2(t * 0.020, -t * 0.015) + 9.0);
+  col *= mix(1.0, 0.50, smoothstep(0.50, 0.80, dust) * neb);
+  col += u_c1 * 0.22 * exp(-5.0 * length(vec2(rx, uv.y) - vec2(0.62, 0.42)));
+  col += u_c3 * stars(uv, t, 0.16, 100.0) * 0.95;
+  col += u_c4 * stars(uv + 3.17, t * 0.7, 0.10, 55.0) * 0.5;
+  return col;
+}
+`,
+flows: `
+vec3 sceneMain(vec2 uv, float t){
+  vec3 col = mix(u_c2 * 0.7, u_c2 * 1.25, smoothstep(-0.1, 1.1, uv.y));
+  vec2 p = uv * vec2(1.8, 2.2);
+  float w1 = fbm(p + vec2(t * 0.055, t * 0.028));
+  float w2 = fbm(p * 1.5 + w1 * 1.7 + vec2(-t * 0.045, t * 0.036));
+  float f  = fbm(p * 1.3 + vec2(w1, w2) * 1.9 + vec2(t * 0.040, -t * 0.020));
+  float glow = smoothstep(0.35, 0.95, f);
+  col += u_c1 * glow * glow * 0.26;
+  float ridge = pow(clamp(1.0 - abs(2.0 * f - 1.0), 0.0, 1.0), 10.0);
+  col += u_c1 * ridge * (0.45 + 0.55 * w1) * 1.0;
+  float f2 = fbm(p * 2.2 + vec2(w2 * 2.2, -w1 * 2.2) + vec2(-t * 0.050, t * 0.030) + 7.3);
+  float r2 = pow(clamp(1.0 - abs(2.0 * f2 - 1.0), 0.0, 1.0), 14.0);
+  col += mix(u_c1, u_c3, 0.55) * r2 * 0.45;
+  col *= mix(0.90, 1.08, smoothstep(0.0, 1.0, uv.y));
+  return col;
+}
+`,
+ink: `
+vec3 sceneMain(vec2 uv, float t){
+  vec3 col = mix(u_c2 * 0.75, u_c2 * 1.2, smoothstep(0.0, 1.0, uv.y));
+  vec2 p = uv * 2.1;
+  float a1 = fbm(p + vec2(t * 0.024, -t * 0.018));
+  float a2 = fbm(p * 1.5 + a1 * 2.3 + vec2(4.7 - t * 0.015, 2.9 + t * 0.011));
+  float swirl = 0.5 + 0.5 * sin((p.x + a2 * 3.5) * 2.0 + p.y * 1.5 + t * 0.16);
+  float ink = fbm(p * 1.4 + vec2(a1, a2) * 2.6 + swirl * 0.45 + vec2(t * 0.018, t * 0.013));
+  float body = smoothstep(0.26, 0.90, ink);
+  vec3 inkCol = mix(u_c2 * 1.55, u_c1, clamp(a2 * 1.5, 0.0, 1.0));
+  col = mix(col, inkCol, body * 0.95);
+  col += u_c1 * smoothstep(0.18, 0.50, body) * 0.12;
+  float f = fbm(p * 3.1 + vec2(a2 * 2.2, -a1 * 2.2) + vec2(t * 0.026, t * 0.020));
+  float ten = pow(clamp(1.0 - abs(2.0 * f - 1.0), 0.0, 1.0), 10.0);
+  col += u_c1 * ten * body * 0.40;
+  return col;
+}
+`,
+sky: `
+vec3 sceneMain(vec2 uv, float t){
+  float rx = uv.x / g_aspect;
+  vec3 skLight = u_c1;
+  vec3 skBlue = u_c2;
+  vec3 skShade = mix(u_c2, u_c3, 0.45);
+  vec3 sky = mix(skLight, skBlue * 0.82, smoothstep(-0.05, 1.1, uv.y));
+  sky += u_c4 * exp(-5.0 * length(vec2(rx, uv.y) - vec2(0.72, 0.06)));
+  vec2 p = uv * vec2(1.35, 1.7);
+  float dfar = cloudMapL(p * 1.8 + vec2(9.4, 3.1) + vec2(t * 0.012, 0.0), t);
+  float dfD = smoothstep(0.48, 0.98, dfar);
+  vec3 farCol = mix(skLight * 1.05, u_c3, 0.65);
+  vec3 col = mix(sky, farCol, dfD * 0.55);
+  vec2 pn = p + vec2(t * 0.020, 0.0);
+  float d = cloudMap(pn, t);
+  float dl = cloudMap(pn + vec2(0.20, 0.40), t);
+  float dn = smoothstep(0.37, 0.94, d);
+  float lit = clamp(0.60 + (d - dl) * 3.8, 0.0, 1.0);
+  vec3 cloudCol = mix(skShade, u_c3, lit);
+  col = mix(col, cloudCol, dn * 0.97);
+  col = mix(col, skLight * 1.05, smoothstep(0.25, -0.15, uv.y) * 0.35);
+  return col;
+}
+`
+};
+
+const SH_MAIN = `
+void main(){
+  vec2 frag = gl_FragCoord.xy / u_res;
+  float aspect = u_res.x / max(u_res.y, 1.0);
+  g_aspect = aspect;
+  vec2 uv = vec2(frag.x * aspect, frag.y) + u_par;
+  vec3 col = sceneMain(uv, u_time);
+  vec2 vc = frag - 0.5;
+  col *= 1.0 - dot(vc, vc) * 0.55;
+  col += (hash21(frag * u_res * 0.7 + fract(u_time * 7.0) * 13.0) - 0.5) * 0.018;
+  col = clamp(col, 0.0, 1.0);
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+let sprog = null, sglLost = false;
+const SU = {};
+function shCompile(type, src) { const s = sgl.createShader(type); sgl.shaderSource(s, src); sgl.compileShader(s); if (!sgl.getShaderParameter(s, sgl.COMPILE_STATUS)) { eprintSh('compile: ' + (sgl.getShaderInfoLog(s) || '?')); return null; } return s; }
+function eprintSh(m) { try { console.log('[shader] ' + m); } catch (e) {} }
+/* Build the program FOR a specific mode: only ONE scene goes into the shader */
+function buildShaderProgram(mode) {
+  if (!sgl) return false;
+  // Compile-time defines for the CURRENT quality: FBM_OCT — noise octaves,
+  // PUFF_ON — fine cloud fluffiness (high only). The program is rebuilt
+  // on quality change (applyWallQuality) and on mode change.
+  const oct = (window.__shOct !== undefined) ? window.__shOct : 4;
+  const defs = '#define FBM_OCT ' + oct + '\n#define PUFF_ON ' + (oct >= 4 ? 1 : 0) + '\n';
+  const frag = defs + SH_HEAD + (SH_SCENES[mode] || SH_SCENES.clouds) + SH_MAIN;
+  const vs = shCompile(sgl.VERTEX_SHADER, SH_VERT);
+  const fs = shCompile(sgl.FRAGMENT_SHADER, frag);
+  if (!vs || !fs) return false;
+  const p = sgl.createProgram();
+  sgl.attachShader(p, vs); sgl.attachShader(p, fs); sgl.linkProgram(p);
+  if (!sgl.getProgramParameter(p, sgl.LINK_STATUS)) { eprintSh('link: ' + (sgl.getProgramInfoLog(p) || '?')); return false; }
+  if (sprog) sgl.deleteProgram(sprog);
+  sprog = p;
+  sgl.useProgram(sprog);
+  const buf = sgl.createBuffer();
+  sgl.bindBuffer(sgl.ARRAY_BUFFER, buf);
+  sgl.bufferData(sgl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), sgl.STATIC_DRAW);
+  const loc = sgl.getAttribLocation(sprog, 'a_pos');
+  sgl.enableVertexAttribArray(loc);
+  sgl.vertexAttribPointer(loc, 2, sgl.FLOAT, false, 0, 0);
+  ['u_res', 'u_time', 'u_par', 'u_c1', 'u_c2', 'u_c3', 'u_c4'].forEach(n => { SU[n] = sgl.getUniformLocation(sprog, n); });
+  return true;
+}
+function hexToVec3(hex) { const rgb = hexToRgb(hex) || [128, 128, 128]; return [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255]; }
+function resizeShader() { if (!sgl) return; /* shader scenes render into a reduced buffer — CSS stretches it bilinearly for free; __shScale sets quality (its own for shaders, see SHADER_WALL_QUALITY) */ const dpr = Math.min(window.devicePixelRatio || 1, 1.25) * (window.__shScale || 1); const w = Math.max(2, Math.floor(innerWidth * dpr)), h = Math.max(2, Math.floor(innerHeight * dpr)); if (shaderCanvas.width !== w || shaderCanvas.height !== h) { shaderCanvas.width = w; shaderCanvas.height = h; sgl.viewport(0, 0, w, h); } }
+
+let shaderMode = 'clouds', shaderRunning = false, shaderTime = 0, shaderLast = 0, shaderFrameLast = 0, shaderT0 = performance.now();
+/* Entering a shader mode: switching = program rebuild (~50ms, one-time
+   a short fade via CSS opacity — no double rendering of two scenes) */
+/* All mode colors into uniforms (u_c1..u_c4) — from bgSettings[mode]. Missing
+   the driver drops unused uniforms from the mode shader, writing to them is a safe no-op */
+function shaderColorUniforms(mode) {
+  if (!sgl || !sprog || shaderMode !== mode) return;
+  const st = bgSetting(mode);
+  const c1 = hexToVec3(st.c1 || '#888888'), c2 = hexToVec3(st.c2 || '#222233');
+  const c3 = hexToVec3(st.c3 || '#FFFFFF'), c4 = hexToVec3(st.c4 || '#FFFFFF');
+  sgl.uniform3f(SU.u_c1, c1[0], c1[1], c1[2]);
+  sgl.uniform3f(SU.u_c2, c2[0], c2[1], c2[2]);
+  sgl.uniform3f(SU.u_c3, c3[0], c3[1], c3[2]);
+  sgl.uniform3f(SU.u_c4, c4[0], c4[1], c4[2]);
+}
+function applyShaderMode(mode) {
+  if (!sgl) { setBgModeFallback('smoke'); return; }
+  shaderMode = mode;
+  if (!buildShaderProgram(mode)) { setBgModeFallback('smoke'); return; }
+  shaderColorUniforms(mode);
+  sgl.uniform2f(SU.u_par, 0, 0);
+  resizeShader();
+  shaderFrameLast = 0;
+  if (!shaderRunning && !window.__wpPaused && !document.hidden) { shaderRunning = true; requestAnimationFrame(renderShader); }
+}
+function setBgModeFallback(m) { if (bgMode !== m) { bgMode = m; applyCanvasVisibility(); } if (!smokeRunning) { smokeLast = 0; renderSmoke(); } }
+/* Update colors of the current program (from color picker/presets) */
+function applyShaderColors(mode) {
+  shaderColorUniforms(mode);
+}
+
+// ===== BACKGROUND COLORS AND PRESETS (PER-MODE) =====
+const PRESET_COUNT = 6;
+/* Color keys of each mode (order = order of swatches and colors in a preset).
+   Previously scenes had hardcoded constants (white sticks in flows, stars, etc.) —
+   now everything is configurable */
+const SHADER_COLOR_KEYS = {
+  clouds: [['c1', 'Accent'], ['c2', 'Background'], ['c3', 'Cloud light']],
+  aurora: [['c1', 'Accent'], ['c2', 'Background'], ['c3', 'Stars'], ['c4', 'Stars 2']],
+  nebula: [['c1', 'Accent'], ['c2', 'Background'], ['c3', 'Stars'], ['c4', 'Stars 2']],
+  flows:  [['c1', 'Accent'], ['c2', 'Background'], ['c3', 'Peaks']],
+  ink:    [['c1', 'Accent'], ['c2', 'Background']],
+  sky:    [['c1', 'Accent'], ['c2', 'Background'], ['c3', 'Cloud light'], ['c4', 'Sun glow']]
+};
+function modeColorKeys(mode) {
+  if (mode === 'smoke') return ['dark', 'mid', 'bright', 'white'];
+  return (SHADER_COLOR_KEYS[mode] || []).map(k => k[0]);
+}
+/* Current mode colors (hex array in modeColorKeys order) */
+function modeColors(mode) {
+  const keys = modeColorKeys(mode);
+  if (mode === 'smoke') return keys.map(k => rgbToHex(...smokePalette[k]));
+  const st = bgSetting(mode);
+  return keys.map(k => st[k] || '#888888');
+}
+/* Apply a color array to the mode (left-click on a preset) */
+function applyModeColors(mode, colors) {
+  const keys = modeColorKeys(mode);
+  if (mode === 'smoke') {
+    keys.forEach((k, i) => { const rgb = hexToRgb(colors[i]); if (rgb) smokePalette[k] = rgb; });
+    syncSmokeUniforms();
+  } else {
+    const st = bgSetting(mode);
+    keys.forEach((k, i) => { if (colors[i]) st[k] = colors[i]; });
+    applyShaderColors(mode);
+  }
+}
+/* Default presets (6 per background). EACH mode has its OWN presets —
+   stored in bgSettings[mode].presets and saved separately */
+const SHADER_PRESETS6 = {
+  clouds: [
+    ['#DDAF9E', '#243555', '#FFEDDB'], ['#F2C9B4', '#1E2C4A', '#FFE9D6'], ['#E8B49A', '#2E3D63', '#FFDFC8'],
+    ['#9FB8DD', '#101B33', '#E8F1FF'], ['#F4A9B8', '#3A1E3C', '#FFE3EA'], ['#BFD8C9', '#12241C', '#EAF7F0']
+  ],
+  aurora: [
+    ['#34EDBA', '#4C3289', '#D9E6FF', '#B3CCFF'], ['#7CF2C1', '#1F2F6B', '#D9E6FF', '#B3CCFF'], ['#4EE0C8', '#3A2A7C', '#D9E6FF', '#B3CCFF'],
+    ['#F4A0C0', '#2A1E4C', '#E6DDFF', '#C7B8FF'], ['#FFD86B', '#1E3A2F', '#D9FFE6', '#BFFFD9'], ['#9BD1FF', '#141B3D', '#E8F2FF', '#C9DEFF']
+  ],
+  nebula: [
+    ['#D7A1F5', '#222454', '#FFF5FF', '#D9C7FF'], ['#F0B7FF', '#1A1B44', '#FFF5FF', '#D9C7FF'], ['#C98FE8', '#2A2350', '#FFF5FF', '#D9C7FF'],
+    ['#7CC6F5', '#101E3C', '#F0FAFF', '#BFE1FF'], ['#FFB38A', '#331A2E', '#FFF2EA', '#FFD1B8'], ['#8AF5CE', '#0F2A3C', '#EFFFF7', '#BFF5DF']
+  ],
+  flows: [
+    ['#75CEF4', '#293B56', '#E0F5FF'], ['#A5DFF7', '#1F2E44', '#E0F5FF'], ['#5FB8E8', '#2C3F5E', '#E0F5FF'],
+    ['#FF9E7A', '#33202B', '#FFE5D9'], ['#7CF2C1', '#16281F', '#E6FFF4'], ['#C77CFF', '#241433', '#F0DBFF']
+  ],
+  ink: [
+    ['#B786B1', '#301F39'], ['#D4A3CE', '#3A2440'], ['#A26F9E', '#281833'],
+    ['#7CC6F5', '#101E2E'], ['#F5A26B', '#2E1C14'], ['#8AF5B4', '#10241C']
+  ],
+  sky: [
+    ['#A7CFEF', '#3E7CC0', '#FFFFFF', '#1A1A0F'], ['#C5E2F7', '#2E6DB4', '#FFFFFF', '#1A1A0F'], ['#98BCDF', '#4A8BC8', '#FFFFFF', '#1A1A0F'],
+    ['#FFC9A3', '#6E9AD1', '#FFFFFF', '#3A2A18'], ['#BFE3D9', '#4E8CA0', '#F7FFFC', '#1A221C'], ['#F5B8C9', '#7C6AA6', '#FFF5F8', '#2E1A24']
+  ]
+};
+function defaultPresetsFor(mode) {
+  if (mode === 'smoke') return PRESETS.map(p => p.colors.slice());
+  return (SHADER_PRESETS6[mode] || []).map(c => c.slice());
+}
+function ensurePresets(mode) {
+  if (!(mode === 'smoke' || isShaderMode(mode))) return;
+  const st = bgSetting(mode);
+  if (!Array.isArray(st.presets)) st.presets = [];
+  const defs = defaultPresetsFor(mode);
+  // Fill missing/broken slots with defaults (old saves could be
+  // shorter than 6 or without presets), extras are trimmed — exactly 6 cards
+  while (st.presets.length < PRESET_COUNT) {
+    const i = st.presets.length;
+    st.presets.push((defs[i] || defs[defs.length - 1] || ['#888888', '#222233']).slice());
+  }
+  if (st.presets.length > PRESET_COUNT) st.presets.length = PRESET_COUNT;
+  st.presets.forEach((c, i) => {
+    if (!Array.isArray(c) || !c.length) st.presets[i] = (defs[i] || defs[0] || ['#888888', '#222233']).slice();
+  });
+}
+function renderShader() {
+  if (bgMode !== shaderMode || !isShaderMode(bgMode) || !sprog) { shaderRunning = false; return; }
+  if (document.hidden || window.__wpPaused || sglLost) { shaderRunning = false; shaderLast = 0; return; }
+  const real = performance.now();
+  const minFrame = 1000 / (window.__shFps || 60);
+  if (shaderFrameLast && real - shaderFrameLast < minFrame - 1.5) { requestAnimationFrame(renderShader); return; }
+  shaderFrameLast = real;
+  if (!shaderLast) shaderLast = real;
+  const st = bgSetting(shaderMode);
+  const speed = (st.speed !== undefined) ? st.speed : 1.0;
+  shaderTime += (real - shaderLast) * speed * 0.001;
+  shaderLast = real;
+  sgl.uniform1f(SU.u_time, shaderTime);
+  sgl.uniform2f(SU.u_res, shaderCanvas.width, shaderCanvas.height);
+  sgl.drawArrays(sgl.TRIANGLES, 0, 3);
+  requestAnimationFrame(renderShader);
+}
+/* Context loss: NO reload (the original crashed the browser because of this),
+   we just stop the loop and rebuild the program on restore */
+if (sgl) {
+  shaderCanvas.addEventListener('webglcontextlost', function (e) { e.preventDefault(); sglLost = true; shaderRunning = false; });
+  shaderCanvas.addEventListener('webglcontextrestored', function () { sglLost = false; sprog = null; applyShaderMode(shaderMode); });
+} else { eprintSh('WebGL unavailable — shader modes disabled'); }
+
+function startShader() { if (!sgl) { setBgModeFallback('smoke'); return; } applyShaderMode(bgMode); }
+
+// the backend sends wp-occlusion=true, JS stops ALL loops (the frame
+// freezes in place, like Lively), the GPU drops to zero. On return it sends
+// wp-occlusion=false and the loops are restarted via __wpResumeHooks.
+window.__wpPaused = false;
+window.__wpResumeHooks = [];
+window.__wpSetPaused = function (v) {
+  v = !!v;
+  if (window.__wpPaused === v) return;
+  window.__wpPaused = v;
+  if (v) {
+    // PAUSE: fully shut down the WebView2 GPU compositor.
+    // Stopping the rAF loops (loop2d/renderSmoke/cpuMeter/tickFps) is NOT ENOUGH:
+    // Chromium keeps compositing the frame in the compositor thread, the WebGL context
+    // stays active, the GPU does not drop. Therefore:
+    // 1) visibility:hidden on <html> — Chromium stops rendering ALL layers
+    //    (canvas, app windows), the compositor spins an empty frame at ~0 GPU.
+    // 2) display:none on canvases — Chromium does not allocate layers for them,
+    //    The WebGL context goes idle (drawArrays is not called anyway).
+    // App windows (#windows) will also hide via inherited visibility —
+    // but when paused the desktop is fully covered by another window, the app
+    // invisible to the user anyway.
+    document.documentElement.style.visibility = 'hidden';
+    canvas.style.display = 'none';
+    smokeCanvas.style.display = 'none';
+    shaderCanvas.style.display = 'none';
+  } else {
+    // RESUME: show content, restore the canvas by bgMode,
+    // restart the rAF loops via resume hooks.
+    document.documentElement.style.visibility = '';
+    applyCanvasVisibility();
+    for (var i = 0; i < window.__wpResumeHooks.length; i++) {
+      try { window.__wpResumeHooks[i](); } catch (err) {}
+    }
+  }
+};
+(function () {
+  let tries = 0;
+  function subscribe() {
+    if (!(window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke)) {
+      if (++tries < 50) setTimeout(subscribe, 300);
+      return;
+    }
+    window.tauri_listen('wp-occlusion', function (e) {
+      window.__wpSetPaused(e.payload);
+      if (!window.__wpPaused && bgMode === 'smoke' && !smokeRunning && !document.hidden) {
+        smokeLast = 0;
+        renderSmoke();
+      }
+      // Shader mode: restart the rAF loop after unpausing
+      if (!window.__wpPaused && isShaderMode(bgMode) && !shaderRunning && !document.hidden) {
+        applyShaderMode(bgMode);
+      }
+    }).catch(function () { if (++tries < 50) setTimeout(subscribe, 300); });
+    // The backend reports wallpaper mode on/off (the wp-wallpaper event).
+    // IMPORTANT: when the app starts in wallpaper mode (auto-restore) the backend
+    // calls set_as_wallpaper itself — JS does not know about it, the "Set as
+    // wallpaper" was not pressed, __wpWallpaperMode stays false. Without the subscription
+    // applyWallQuality(true) was not called and wallpaper quality was not applied: GPU
+    // churned at 60 FPS / 1x regardless of the chosen eco/normal. Via the button
+    // everything worked because JS called applyWallQuality(true) itself. This subscription
+    // catches the event from the backend (including auto-restore) and applies
+    // quality automatically.
+    window.tauri_listen('wp-wallpaper', function (e) {
+      const isOn = !!e.payload;
+      window.__wpWallpaperMode = isOn;
+      applyWallQuality(isOn);
+      // Update buttons in the settings window if it is open (the .on class — window color accent)
+      try { setWallBtnsUI(isOn); } catch (err) {}
+    }).catch(function () {});
+  }
+  subscribe();
+})();
+const smokeOk = initSmoke(); if (smokeOk) { resizeSmoke(); applyGlState(); renderSmoke(); } else { bgMode = 'R'; }
+/* Canvas visibility by current bgMode — single source of truth, called
+   from setBgMode and from __wpSetPaused(false) (render resume) */
+function applyCanvasVisibility() {
+  const isSmoke = bgMode === 'smoke';
+  const isSh = isShaderMode(bgMode);
+  smokeCanvas.style.display = isSmoke ? 'block' : 'none';
+  canvas.style.display = (!isSmoke && !isSh) ? 'block' : 'none';
+  shaderCanvas.style.display = isSh ? 'block' : 'none';
+}
+function setBgMode(m) {
+  bgMode = m;
+  applyCanvasVisibility();
+  // Quality limits — for the SETTINGS of the NEW mode (per-mode bgSettings.quality).
+  // BEFORE startShader: the program is built right away with the needed octave count (FBM_OCT).
+  updateQualityForMode();
+  if (m === 'smoke') {
+    if (!smokeRunning) { smokeLast = 0; renderSmoke(); }
+  } else if (isShaderMode(m)) {
+    // Shader mode: apply this mode's settings (palette/speed)
+    // and start the rAF loop (the program is rebuilt for the selected scene)
+    startShader();
+  } else {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!loop2dRunning) loop2d();
+  }
+}
+
+// --- SETTINGS AND INTERACTIVITY ---
+// The Move/RMB badge in the corner is removed — switching in the settings window
+const cbInteractive = document.getElementById('cbInteractive');
+function setInteractive(value) { interactive = !!value; if (cbInteractive) cbInteractive.checked = interactive; document.body.classList.toggle('no-move', !interactive); updateManualModeClass(); openWindows.forEach(w => { const cb = w.el.querySelector('.set-interactive'); if (cb) cb.checked = interactive; }); saveState(); }
+if (cbInteractive) cbInteractive.addEventListener('change', e => setInteractive(e.target.checked));
+
+const windowsLayer = document.getElementById('windows');
+const ctxMenu = document.getElementById('ctxMenu');
+let windowSeq = 0;
+const openWindows = [];
+const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const nowTime = () => new Date().toLocaleTimeString('ru-RU', {hour12:false});
+const nowDate = () => { const d = new Date(); return `${months[d.getMonth()]} ${d.getDate()}`; };
+
+// --- SAVE AND LOAD (via Tauri invoke) ---
+let saveTimeout;
+// Tauri invoke — calling Rust functions. If Tauri is absent (opened in a browser),
+// use localStorage as a fallback.
+// Check dynamically — Tauri may initialize __TAURI__ later.
+function isTauriReady() {
+  return typeof window.tauri_invoke === 'function'
+      && typeof window.__TAURI_INTERNALS__ !== 'undefined'
+      && typeof window.__TAURI_INTERNALS__.invoke === 'function';
+}
+// Non-blocking toast notification (instead of alert — alert freezes
+// render: until you press OK, the wallpaper stays). Disappears by itself after 7 seconds.
+function showToast(msg, kind) {
+  let t = document.getElementById('app-toast');
+  if (!t) {
+    t = document.createElement('div');
+    t.id = 'app-toast';
+    t.style.cssText = 'position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:99999;max-width:520px;background:#101418;border:1px solid #2a6fd1;color:#cfe6ff;padding:10px 14px;border-radius:10px;font:12px/1.55 Consolas,monospace;box-shadow:0 8px 30px rgba(0,0,0,.55);opacity:0;transition:opacity .25s;pointer-events:none;white-space:pre-line';
+    document.body.appendChild(t);
+  }
+  if (kind === 'err') { t.style.borderColor = '#d14a4a'; t.style.color = '#ffd9d9'; }
+  else { t.style.borderColor = '#2a6fd1'; t.style.color = '#cfe6ff'; }
+  t.textContent = msg;
+  t.style.opacity = '1';
+  clearTimeout(showToast._tm);
+  showToast._tm = setTimeout(() => { t.style.opacity = '0'; }, 7000);
+}
+/* Window background color and visibility: --win-bg on every .win. winTint 0..100 —
+   how strongly the color is visible (0 = transparent windows, only blur remains).
+   The SAME color paints the window UI elements (top bar, selects, sliders,
+   checkboxes, wallpaper buttons, scrollbar, calendar day highlight) — tint strength
+   is also controlled by "Color visibility" so at 0% windows stay neutral */
+function winRgb() { return hexToRgb(winColor) || [8, 8, 8]; }
+function winBgCss() {
+  const rgb = winRgb();
+  const a = Math.min(100, Math.max(0, winTint)) / 100;
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
+}
+/* Solid accent (sliders, checkboxes, highlights, scrollbar hover) */
+function winAccentCss() { return winColor || '#080808'; }
+/* Window top bar: color darkened by 45% (so the title stays readable),
+   visibility 0.35..1.0 via the slider */
+function winBarCss() {
+  const rgb = winRgb();
+  const a = Math.min(100, Math.max(0, winTint)) / 100;
+  const k = 0.55;
+  return `rgba(${Math.round(rgb[0] * k)},${Math.round(rgb[1] * k)},${Math.round(rgb[2] * k)},${(0.35 + 0.65 * a).toFixed(3)})`;
+}
+/* Semi-transparent fills (select background, inactive buttons) */
+function winAccentDimCss() {
+  const rgb = winRgb();
+  const a = Math.min(100, Math.max(0, winTint)) / 100;
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${(0.12 + 0.42 * a).toFixed(3)})`;
+}
+/* Lines/frames (select borders, scrollbar) */
+function winAccentLineCss() {
+  const rgb = winRgb();
+  const a = Math.min(100, Math.max(0, winTint)) / 100;
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${(0.30 + 0.60 * a).toFixed(3)})`;
+}
+function applyWinStyleTo(elm) {
+  if (!elm) return;
+  elm.style.setProperty('--win-bg', winBgCss());
+  elm.style.setProperty('--win-accent', winAccentCss());
+  elm.style.setProperty('--win-bar-bg', winBarCss());
+  elm.style.setProperty('--win-accent-dim', winAccentDimCss());
+  elm.style.setProperty('--win-accent-line', winAccentLineCss());
+}
+function applyWinStyle() { document.querySelectorAll('.win').forEach(w => applyWinStyleTo(w)); }
+/* Active window-mode button: .on — accent fill (window color) */
+function setWallBtnsUI(wallpaperOn, root) {
+  const b1 = (root || document).querySelector('.set-wallpaper-btn');
+  const b2 = (root || document).querySelector('.set-normal-btn');
+  if (b1) b1.classList.toggle('on', !!wallpaperOn);
+  if (b2) b2.classList.toggle('on', !wallpaperOn);
+}
+
+async function tauriInvoke(cmd, args) {
+  if (isTauriReady()) {
+    return window.tauri_invoke(cmd, args);
+  }
+  // localStorage fallback for development in a browser
+  if (cmd === 'load_settings') {
+    const raw = localStorage.getItem('wireframe-state');
+    return raw ? JSON.parse(raw) : {};
+  }
+  if (cmd === 'save_settings') {
+    localStorage.setItem('wireframe-state', JSON.stringify(args.state));
+    return;
+  }
+  throw new Error('Tauri not available: ' + cmd);
+}
+
+function saveState() {
+  clearTimeout(saveTimeout);
+  saveTimeout = setTimeout(async () => {
+    const state = {
+      bgMode, interactive, autoLayout, windowBlur, smokeSpeed, wallQuality, winColor, winTint,
+      palette: smokePalette,
+      // Settings of EACH background separately (per-mode colors + speed)
+      bgSettings: bgSettings,
+      presets: PRESETS,
+      windows: openWindows.map(w => ({ type: w.type, x: w.x, y: w.y, w: w.w, h: w.h }))
+    };
+    try {
+      await tauriInvoke('save_settings', { state });
+    } catch (e) {
+      console.log('Save error:', e);
+    }
+  }, 500);
+}
+
+async function loadState() {
+  try {
+    const state = await tauriInvoke('load_settings', {});
+    if (!state || Object.keys(state).length === 0) return false;
+
+    if (state.bgMode) { bgMode = state.bgMode; }
+    if (state.interactive !== undefined) setInteractive(state.interactive);
+    if (state.autoLayout !== undefined) autoLayout = state.autoLayout;
+    if (state.windowBlur !== undefined) windowBlur = state.windowBlur;
+    if (state.winColor) winColor = state.winColor;
+    if (state.winTint !== undefined) winTint = state.winTint;
+    if (state.wallQuality && WALL_QUALITY[state.wallQuality]) wallQuality = state.wallQuality;
+    if (state.smokeSpeed !== undefined) smokeSpeed = state.smokeSpeed;
+    if (state.palette) Object.assign(smokePalette, state.palette);
+    // Per-mode background settings. MIGRATION from old settings: if bgSettings
+    // missing but palette/smokeSpeed exist — move them into bgSettings.smoke,
+    // so old palettes/speed are not lost on update.
+    if (state.bgSettings && typeof state.bgSettings === 'object') {
+      Object.keys(bgSettings).forEach(k => {
+        if (state.bgSettings[k]) Object.assign(bgSettings[k], state.bgSettings[k]);
+      });
+    } else if (state.palette || state.smokeSpeed !== undefined) {
+      bgSettings.smoke.speed = (state.smokeSpeed !== undefined) ? state.smokeSpeed : bgSettings.smoke.speed;
+    }
+    
+    // PER-MODE PRESETS: the old shared state.presets (smoke) migrates into
+    // bgSettings.smoke.presets; other modes get the default 6
+    if (state.presets && state.presets.length) {
+      PRESETS.length = 0;
+      state.presets.forEach(p => PRESETS.push(p));
+      if (!bgSettings.smoke.presets) bgSettings.smoke.presets = state.presets.slice(0, PRESET_COUNT).map(p => p.colors.slice());
+    }
+    ['smoke'].concat(SHADER_MODES).forEach(ensurePresets);
+
+    syncSmokeUniforms();
+    // Apply the loaded wallpaper quality immediately: if starting in
+    // wallpaper and the wp-wallpaper event from the backend has not arrived yet (or arrived before
+    // settings are loaded) — applyWallQuality uses the loaded wallQuality.
+    // Without this, on startup in wallpaper mode the GPU would churn at the default 60 FPS.
+    applyWallQuality(window.__wpWallpaperMode === true);
+    // Restart the background with the LOADED bgMode: loadState assigns bgMode
+    // after setBgMode('smoke') was already called on startup. Without this
+    // shader modes (clouds/aurora/...) did not start on launch, and
+    // R/C/B started without the palette from settings.
+    setBgMode(bgMode);
+
+    if (state.windows && state.windows.length > 0) {
+      state.windows.forEach(w => {
+        const winObj = createWindow(w.type, true);
+        if (winObj) {
+          winObj.x = w.x; winObj.y = w.y; winObj.w = w.w; winObj.h = w.h;
+          winObj.el.style.left = w.x + 'px'; winObj.el.style.top = w.y + 'px';
+          winObj.el.style.width = w.w + 'px'; winObj.el.style.height = w.h + 'px';
+          fitFont(winObj, w.w, w.h);
+        }
+      });
+    }
+    // Window color is applied after all windows are restored
+    applyWinStyle();
+    return true;
+  } catch (e) { console.log('Load error:', e); return false; }
+}
+
+// --- TILING ---
+function computeLayout() {
+  const n = openWindows.length;
+  if (n === 0) return [];
+  const gap = 12, topBarH = 40, areaX = gap, areaY = topBarH + gap, areaW = innerWidth - gap * 2, areaH = innerHeight - areaY - gap;
+  if (areaW <= 0 || areaH <= 0) return [];
+  const fullW = areaW, fullH = areaH, halfW = (fullW - gap) / 2, halfH = (fullH - gap) / 2;
+  if (n === 1) return [{ x: areaX, y: areaY, w: fullW, h: fullH }];
+  if (n === 2) return [{ x: areaX, y: areaY, w: halfW, h: fullH }, { x: areaX + halfW + gap, y: areaY, w: halfW, h: fullH }];
+  if (n === 3) { const bigW = fullW * 0.56, smallW = fullW - bigW - gap; return [{ x: areaX, y: areaY, w: bigW, h: fullH }, { x: areaX + bigW + gap, y: areaY, w: smallW, h: halfH }, { x: areaX + bigW + gap, y: areaY + halfH + gap, w: smallW, h: halfH }]; }
+  if (n === 4) return [{ x: areaX, y: areaY, w: halfW, h: halfH }, { x: areaX + halfW + gap, y: areaY, w: halfW, h: halfH }, { x: areaX, y: areaY + halfH + gap, w: halfW, h: halfH }, { x: areaX + halfW + gap, y: areaY + halfH + gap, w: halfW, h: halfH }];
+  if (n === 5) { const topH = fullH * 0.48, botH = fullH - topH - gap, thirdW = (fullW - gap * 2) / 3, twoW = (fullW - gap) / 2; return [{ x: areaX, y: areaY, w: twoW, h: topH }, { x: areaX + twoW + gap, y: areaY, w: twoW, h: topH }, { x: areaX, y: areaY + topH + gap, w: thirdW, h: botH }, { x: areaX + thirdW + gap, y: areaY + topH + gap, w: thirdW, h: botH }, { x: areaX + (thirdW + gap) * 2, y: areaY + topH + gap, w: thirdW, h: botH }]; }
+  if (n === 6) { const thirdW = (fullW - gap * 2) / 3; return [{ x: areaX, y: areaY, w: thirdW, h: halfH }, { x: areaX + thirdW + gap, y: areaY, w: thirdW, h: halfH }, { x: areaX + (thirdW + gap) * 2, y: areaY, w: thirdW, h: halfH }, { x: areaX, y: areaY + halfH + gap, w: thirdW, h: halfH }, { x: areaX + thirdW + gap, y: areaY + halfH + gap, w: thirdW, h: halfH }, { x: areaX + (thirdW + gap) * 2, y: areaY + halfH + gap, w: thirdW, h: halfH }]; }
+  let best = null; const minW = 150, minH = 100;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols), cw = (fullW - gap * (cols - 1)) / cols, ch = (fullH - gap * (rows - 1)) / rows;
+    if (cw < minW || ch < minH) continue;
+    const fill = n / (cols * rows), aspect = cw / ch, aspectPen = Math.abs(Math.log(aspect / 1.2));
+    const score = fill * 2 + Math.min(cw / minW, ch / minH) - aspectPen * 0.8;
+    if (!best || score > best.score) best = { cols, rows, cw, ch, score };
+  }
+  if (!best) best = { cols: Math.ceil(Math.sqrt(n)), rows: Math.ceil(n / Math.ceil(Math.sqrt(n))), cw: fullW / Math.ceil(Math.sqrt(n)), ch: fullH / Math.ceil(n / Math.ceil(Math.sqrt(n))) };
+  const { cols, rows, cw, ch } = best;
+  const gridW = cols * cw + (cols - 1) * gap, gridH = rows * ch + (rows - 1) * gap;
+  const startX = areaX + (fullW - gridW) / 2, startY = areaY + (fullH - gridH) / 2;
+  const rects = [];
+  for (let i = 0; i < n; i++) { const c = i % cols, r = Math.floor(i / cols); rects.push({ x: startX + c * (cw + gap), y: startY + r * (ch + gap), w: cw, h: ch }); }
+  return rects;
+}
+function tileWindows() {
+  if (!autoLayout) return;
+  const rects = computeLayout();
+  if (!rects.length) return;
+  openWindows.forEach((win, i) => { const r = rects[i] || rects[rects.length - 1]; applyRect(win, r, true); });
+}
+function applyRect(win, r, animate = true) {
+  if (animate) { win.el.style.transition = 'left 0.32s cubic-bezier(.22,.8,.3,1), top 0.32s cubic-bezier(.22,.8,.3,1), width 0.32s, height 0.32s'; } else { win.el.style.transition = 'none'; }
+  win.el.style.left = r.x + 'px'; win.el.style.top = r.y + 'px'; win.el.style.width = r.w + 'px'; win.el.style.height = r.h + 'px';
+  win.x = r.x; win.y = r.y; win.w = r.w; win.h = r.h;
+  fitFont(win, r.w, r.h);
+}
+function fitFont(win, w, h) {
+  const c = win.el.querySelector('.ascii-clock'); const d = win.el.querySelector('.ascii-date');
+  if (!c || !d) return;
+  const availW = Math.max(40, w - 16); const availH = Math.max(40, h - 24 - 24);
+  const clockByW = availW / (80 * 0.6); const clockByH = availH / (5 * 1.12) * 0.55;
+  let clockSize = Math.min(clockByW, clockByH);
+  const dateByW = availW / (144 * 0.6); const dateByH = (availH * 0.42) / (6 * 1.2);
+  let dateSize = Math.min(dateByW, dateByH); dateSize = Math.min(dateSize, clockSize * 1.4);
+  clockSize = Math.max(3, Math.min(clockSize, 42)); dateSize = Math.max(2, Math.min(dateSize, 42));
+  c.style.fontSize = clockSize + 'px'; c.style.lineHeight = (clockSize * 1.12) + 'px';
+  d.style.fontSize = dateSize + 'px'; d.style.lineHeight = (dateSize * 1.2) + 'px';
+}
+
+// --- PICKERS AND EDITORS ---
+let activePicker = null;
+function closePicker() { if (activePicker) { activePicker.remove(); activePicker = null; } document.removeEventListener('mousedown', outsidePicker, true); }
+function outsidePicker(e) { if (activePicker && !activePicker.contains(e.target)) closePicker(); }
+function openColorPicker(anchorEl, initialHex, onChange) {
+  closePicker(); const [r, g, b] = hexToRgb(initialHex) || [255,255,255]; let [h, s, v] = rgbToHsv(r, g, b);
+  const pop = document.createElement('div'); pop.className = 'cp-popup';
+  pop.innerHTML = `<div class="cp-sv"><div class="cp-cursor"></div></div><div class="cp-hue"><div class="cp-hue-cursor"></div></div><div class="cp-hex-row"><span>#</span><input type="text" class="cp-hex" maxlength="7" value="${initialHex.replace('#','')}"></div>`;
+  document.body.appendChild(pop);
+  const rect = anchorEl.getBoundingClientRect(); let px = rect.left, py = rect.bottom + 6;
+  if (px + 220 > innerWidth) px = innerWidth - 220 - 8; if (py + 220 > innerHeight) py = rect.top - 220 - 6;
+  pop.style.left = px + 'px'; pop.style.top = py + 'px';
+  const sv = pop.querySelector('.cp-sv'), cursor = pop.querySelector('.cp-cursor'), hue = pop.querySelector('.cp-hue'), hueCursor = pop.querySelector('.cp-hue-cursor'), hexIn = pop.querySelector('.cp-hex');
+  function drawSv() { const [rr, gg, bb] = hsvToRgb(h, 1, 1); sv.style.background = `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, rgb(${rr},${gg},${bb}))`; }
+  function updateAll(fromHex) { drawSv(); cursor.style.left = (s * 100) + '%'; cursor.style.top = ((1 - v) * 100) + '%'; hueCursor.style.left = (h / 360 * 100) + '%'; const [rr, gg, bb] = hsvToRgb(h, s, v); if (!fromHex) hexIn.value = rgbToHex(rr, gg, bb).replace('#',''); onChange(rgbToHex(rr, gg, bb)); }
+  drawSv(); cursor.style.left = (s * 100) + '%'; cursor.style.top = ((1 - v) * 100) + '%'; hueCursor.style.left = (h / 360 * 100) + '%';
+  let draggingSv = false, draggingHue = false;
+  sv.addEventListener('mousedown', e => { draggingSv = true; e.preventDefault(); }); hue.addEventListener('mousedown', e => { draggingHue = true; e.preventDefault(); });
+  document.addEventListener('mousemove', e => {
+    if (draggingSv) { const r = sv.getBoundingClientRect(); s = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); v = 1 - Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)); updateAll(false); }
+    else if (draggingHue) { const r = hue.getBoundingClientRect(); h = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * 360; updateAll(false); }
+  });
+  document.addEventListener('mouseup', () => { draggingSv = false; draggingHue = false; });
+  hexIn.addEventListener('input', () => { const rgb = hexToRgb('#' + hexIn.value.replace('#','')); if (rgb) { [h, s, v] = rgbToHsv(...rgb); drawSv(); cursor.style.left = (s * 100) + '%'; cursor.style.top = ((1 - v) * 100) + '%'; hueCursor.style.left = (h / 360 * 100) + '%'; onChange(rgbToHex(...rgb)); } });
+  activePicker = pop; setTimeout(() => document.addEventListener('mousedown', outsidePicker, true), 0);
+}
+/* Right-click on a preset now SAVES the current mode colors into it instantly —
+   the separate preset editor window was removed */
+let PRESETS = [ // <--- CHANGED TO let SO IT CAN BE OVERWRITTEN ON LOAD
+  { name: 'Blue', colors: ['#021432', '#1e6bff', '#8fd6ff', '#ffffff'] },
+  { name: 'Red', colors: ['#1a0205', '#d61f3a', '#ff8a99', '#ffffff'] },
+  { name: 'Green', colors: ['#021a0a', '#1ed64f', '#9bffae', '#ffffff'] },
+  { name: 'Violet', colors: ['#0a021a', '#7a1ed6', '#d6a8ff', '#ffffff'] },
+  { name: 'Orange', colors: ['#1a0a02', '#ff7a1e', '#ffd28a', '#ffffff'] },
+  { name: 'Pink', colors: ['#1a0210', '#ff1e9c', '#ff9ad0', '#ffffff'] }
+];
+
+function buildCalendar() {
+  const now = new Date(); const y = now.getFullYear(), m = now.getMonth(), today = now.getDate();
+  const firstDay = new Date(y, m, 1).getDay(); const startOffset = (firstDay + 6) % 7;
+  const daysInMonth = new Date(y, m + 1, 0).getDate(); const daysPrev = new Date(y, m, 0).getDate();
+  const heads = ['MON','TUE','WED','THU','FRI','SAT','SUN'];
+  let html = `<div class="cal-title">${months[m].toUpperCase()} ${y}</div><div class="cal-grid">`;
+  heads.forEach(h => html += `<div class="cal-head">${h}</div>`);
+  for (let i = startOffset - 1; i >= 0; i--) html += `<div class="cal-cell other">${daysPrev - i}</div>`;
+  for (let d = 1; d <= daysInMonth; d++) html += `<div class="${d === today ? 'cal-cell today' : 'cal-cell'}">${d}</div>`;
+  const total = startOffset + daysInMonth; const remain = (7 - (total % 7)) % 7;
+  for (let d = 1; d <= remain; d++) html += `<div class="cal-cell other">${d}</div>`;
+  return html + `</div>`;
+}
+// Load meter: the rAF loop keeps the compositor alive — when rendering pauses
+// MUST stop, otherwise the GPU will not drop to zero when covered
+const cpuMeter = { load: 0, frames: 0, last: performance.now(), running: false, start() { if (this.running) return; this.running = true; const measure = () => { if (window.__wpPaused || document.hidden) { this.running = false; return; } const now = performance.now(); this.frames++; const dt = now - this.last; if (dt > 0) { const fps = 1000 / dt; const load = Math.min(100, Math.max(0, (1 - Math.min(1, fps / 60)) * 100 + (Math.random() * 2 - 1))); this.load = this.load * 0.9 + load * 0.1; } this.last = now; requestAnimationFrame(measure); }; requestAnimationFrame(measure); } }; cpuMeter.start();
+window.__wpResumeHooks.push(function () { cpuMeter.start(); });
+function getRamInfo() { if (performance.memory) { const used = performance.memory.usedJSHeapSize; const total = performance.memory.jsHeapSizeLimit; return { usedMB: Math.round(used / 1048576), totalMB: Math.round(total / 1048576), percent: Math.min(100, Math.round(used / total * 100)), available: true }; } return { usedMB: null, totalMB: null, percent: 0, available: false }; }
+async function getDiskInfo() { try { if (navigator.storage && navigator.storage.estimate) { const est = await navigator.storage.estimate(); const used = est.usage || 0; const total = est.quota || 0; return { usedMB: Math.round(used / 1048576), totalMB: Math.round(total / 1048576), percent: total ? Math.round(used / total * 100) : 0, available: true }; } } catch (e) {} return { usedMB: null, totalMB: null, percent: 0, available: false }; }
+function getGpuInfo() { try { const gl2 = gl || smokeCanvas.getContext('webgl'); if (!gl2) return { name: 'unknown', available: false }; const dbg = gl2.getExtension('WEBGL_debug_renderer_info'); let renderer = 'unknown'; if (dbg) renderer = gl2.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || gl2.getParameter(gl2.RENDERER); else renderer = gl2.getParameter(gl2.RENDERER) || 'unknown'; renderer = String(renderer).replace(/ANGLE \(/,'').replace(/\)$/,''); if (renderer.length > 40) renderer = renderer.slice(0, 40) + '…'; return { name: renderer, available: true }; } catch (e) { return { name: 'unknown', available: false }; } }
+function barClass(pct) { if (pct >= 85) return 'crit'; if (pct >= 60) return 'warn'; return ''; }
+
+function createWindow(type = 'clock', isLoad = false) {
+  const id = 'win-' + (++windowSeq);
+  const el = document.createElement('div'); el.className = 'win'; el.dataset.id = id; el.style.setProperty('--win-blur', windowBlur + 'px'); applyWinStyleTo(el);
+  
+  if (type === 'clock') { el.innerHTML = `<div class="win-bar"><span class="win-title">clock · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body"><pre class="ascii-clock"></pre><pre class="ascii-date"></pre></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
+  else if (type === 'calendar') { el.innerHTML = `<div class="win-bar"><span class="win-title">calendar · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body" style="gap:0 !important; padding-top:8px !important"><div class="cal-wrap" style="width:100%">${buildCalendar()}</div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
+  else if (type === 'system') { el.innerHTML = `<div class="win-bar"><span class="win-title">task manager · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body" style="gap:0 !important"><div class="sys-block"><div class="sys-row"><span class="sys-label">Hostname</span><span class="sys-val sys-hostname">--</span></div><div class="sys-row"><span class="sys-label">OS</span><span class="sys-val sys-os">--</span></div><div class="sys-row"><span class="sys-label">Kernel</span><span class="sys-val sys-kernel">--</span></div></div><div class="sys-block"><div class="sys-row"><span class="sys-label">CPU</span><span class="sys-val sys-cpu">0%</span></div><div class="sys-row" style="padding-top:0"><span class="sys-label" style="font-size:9px">model</span><span class="sys-val sys-cpu-name" style="font-size:9px;font-weight:400;color:#888">--</span></div><div class="sys-row" style="padding-top:0"><span class="sys-label" style="font-size:9px">cores / freq</span><span class="sys-val sys-cpu-info" style="font-size:9px;font-weight:400;color:#888">--</span></div><div class="sys-bar"><div class="sys-bar-fill sys-cpu-bar" style="width:0%"></div></div><div class="sys-row" style="padding-top:6px"><span class="sys-label">GPU</span><span class="sys-val sys-gpu">--</span></div><div class="sys-bar"><div class="sys-bar-fill sys-gpu-bar" style="width:0%"></div></div></div><div class="sys-block"><div class="sys-row"><span class="sys-label">RAM</span><span class="sys-val sys-ram">--</span></div><div class="sys-bar"><div class="sys-bar-fill sys-ram-bar" style="width:0%"></div></div></div><div class="sys-block"><div class="sys-row"><span class="sys-label">Swap</span><span class="sys-val sys-swap">--</span></div><div class="sys-bar"><div class="sys-bar-fill sys-swap-bar" style="width:0%"></div></div></div><div class="sys-block"><div class="sys-row"><span class="sys-label">Disk (main)</span><span class="sys-val sys-disk">--</span></div><div class="sys-row" style="padding-top:0"><span class="sys-label" style="font-size:9px">mount</span><span class="sys-val sys-disk-mount" style="font-size:9px;font-weight:400;color:#888">--</span></div><div class="sys-bar"><div class="sys-bar-fill sys-disk-bar" style="width:0%"></div></div></div><div class="sys-block sys-temps" style="display:none"><div class="sys-row"><span class="sys-label">Temperatures</span><span class="sys-val sys-temps-val">--</span></div></div><div class="sys-row" style="margin-top:6px"><span class="sys-label">Network (total)</span><span class="sys-val sys-net">↓ 0  ↑ 0</span></div><div class="sys-row"><span class="sys-label">FPS (app)</span><span class="sys-val sys-fps">--</span></div><div class="sys-row"><span class="sys-label">Uptime</span><span class="sys-val sys-uptime">--</span></div><div class="sys-row"><span class="sys-label">Windows</span><span class="sys-val sys-wincount">0</span></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
+  else if (type === 'terminal' || type === 'terminal-cmd' || type === 'terminal-ps') {
+    // Detect the title and shell
+    let termTitle = 'terminal';
+    let shellArg = null;
+    if (type === 'terminal-cmd') { termTitle = 'cmd'; shellArg = 'cmd'; }
+    else if (type === 'terminal-ps') { termTitle = 'powershell'; shellArg = 'powershell'; }
+    else { termTitle = 'shell'; shellArg = null; }
+    el.innerHTML = `<div class="win-bar"><span class="win-title">${termTitle} · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body terminal-body" id="term-container-${id}" style="position: relative;"><div id="term-${id}" style="width: 100%; height: 100%; display: flex; flex-direction: column;"></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`;
+  }
+  else if (type === 'settings') { el.innerHTML = `<div class="win-bar"><span class="win-title">settings · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Background</span><select class="set-bgmode"><option value="smoke">Smoke waves</option><option value="R">Random</option><option value="C">Cube</option><option value="B">Bounce</option><option value="clouds">Clouds</option><option value="aurora">Aurora</option><option value="nebula">Nebula</option><option value="flows">Light flows</option><option value="ink">Ink</option><option value="sky">Sky</option></select></div><div class="set-sep"></div><div class="set-row"><span>Window blur</span><span class="blur-val" style="color:var(--win-accent,#8fd6ff)">20px</span></div><input type="range" class="slider-generic set-blur" min="0" max="40" value="20"><div class="set-sep"></div><div class="set-row"><span>Window color</span><div class="cp-swatch set-wincolor"></div></div><div class="set-row" style="margin-top:6px"><span>Color visibility</span><span class="blur-val wintint-val" style="color:var(--win-accent,#8fd6ff)">82%</span></div><input type="range" class="slider-generic set-wintint" min="0" max="100" value="82"><div class="set-sep"></div><div class="set-row"><span>Move / RMB</span><input type="checkbox" class="set-interactive" checked></div><div class="set-row"><span>Auto-layout</span><input type="checkbox" class="set-autolayout" checked></div><div class="set-sep"></div><div class="set-row"><span>Autostart</span><input type="checkbox" class="set-autostart"></div><div class="set-row"><span>Monitor</span><select class="set-monitor"><option value="0">Default</option></select></div><div class="set-sep"></div><div class="set-row"><span>Wallpaper quality</span><select class="set-wallquality"><option value="eco">Eco · 30 FPS · 0.5×</option><option value="normal">Normal · 30 FPS · 0.75×</option><option value="high">High · 60 FPS · 1×</option></select></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:6px"><span>Window mode</span><div style="display:flex;gap:6px"><button class="set-wallpaper-btn" style="flex:1">Set as wallpaper</button><button class="set-normal-btn" style="flex:1">Normal mode</button></div></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
+  else if (type === 'background') { el.innerHTML = `<div class="win-bar"><span class="win-title">background · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Mode</span><select class="bg-mode-select"><option value="smoke">Smoke waves</option><option value="R">Random</option><option value="C">Cube</option><option value="B">Bounce</option><option value="clouds">Clouds</option><option value="aurora">Aurora</option><option value="nebula">Nebula</option><option value="flows">Light flows</option><option value="ink">Ink</option><option value="sky">Sky</option></select></div><div class="set-sep"></div><div class="bg-smoke-only"><div class="cp-swatch-row"><span>Dark</span><div class="cp-swatch" data-key="dark"></div></div><div class="cp-swatch-row"><span>Mid</span><div class="cp-swatch" data-key="mid"></div></div><div class="cp-swatch-row"><span>Bright</span><div class="cp-swatch" data-key="bright"></div></div><div class="cp-swatch-row"><span>White</span><div class="cp-swatch" data-key="white"></div></div></div><div class="bg-shader-only"><div class="bg-shader-colors"></div></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:5px"><span>Presets</span><div class="bg-presets bg-mode-presets"></div></div><div class="bg-speed-label"><span>Speed</span><span class="val bg-speed-val">1.20×</span></div><input type="range" class="slider-generic bg-speed" min="0" max="200" value="120"></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
+
+  windowsLayer.appendChild(el);
+  const winObj = { el, x: 0, y: 0, w: 300, h: 160, tick: null, type };
+  openWindows.push(winObj);
+
+  if (type === 'clock') {
+    const clockEl = el.querySelector('.ascii-clock'); const dateEl = el.querySelector('.ascii-date');
+    function refresh() { if (!el.isConnected || window.__wpPaused || document.hidden) return; clockEl.textContent = asciiTime(nowTime()); dateEl.textContent = asciiSmall(nowDate()); if (winObj.w > 0) fitFont(winObj, winObj.w, winObj.h); }
+    refresh(); winObj.tick = setInterval(refresh, 1000);
+  } else if (type === 'calendar') {
+    const wrap = el.querySelector('.cal-wrap'); winObj.tick = setInterval(() => { if (el.isConnected && !window.__wpPaused && !document.hidden) wrap.innerHTML = buildCalendar(); }, 60000);
+  } else if (type === 'system') {
+    const cpuEl = el.querySelector('.sys-cpu'),
+          cpuBar = el.querySelector('.sys-cpu-bar'),
+          gpuEl = el.querySelector('.sys-gpu'),
+          gpuBar = el.querySelector('.sys-gpu-bar'),
+          cpuName = el.querySelector('.sys-cpu-name'),
+          cpuInfo = el.querySelector('.sys-cpu-info'),
+          ramEl = el.querySelector('.sys-ram'),
+          ramBar = el.querySelector('.sys-ram-bar'),
+          swapEl = el.querySelector('.sys-swap'),
+          swapBar = el.querySelector('.sys-swap-bar'),
+          diskEl = el.querySelector('.sys-disk'),
+          diskBar = el.querySelector('.sys-disk-bar'),
+          diskMount = el.querySelector('.sys-disk-mount'),
+          tempsBlock = el.querySelector('.sys-temps'),
+          tempsVal = el.querySelector('.sys-temps-val'),
+          netEl = el.querySelector('.sys-net'),
+          fpsEl = el.querySelector('.sys-fps'),
+          uptimeEl = el.querySelector('.sys-uptime'),
+          wincountEl = el.querySelector('.sys-wincount'),
+          hostnameEl = el.querySelector('.sys-hostname'),
+          osEl = el.querySelector('.sys-os'),
+          kernelEl = el.querySelector('.sys-kernel');
+
+    let frames = 0, fpsLast = performance.now(), fpsVal = 0, fpsRunning = false;
+    function tickFps() {
+      // Render pause: the rAF loop stops completely (it keeps
+      // the compositor alive and does not let the GPU drop to zero when covered),
+      // on unpause is restarted via __wpResumeHooks
+      if (window.__wpPaused || document.hidden || !el.isConnected) { fpsRunning = false; return; }
+      frames++;
+      const now = performance.now();
+      if (now - fpsLast >= 500) {
+        fpsVal = Math.round(frames * 1000 / (now - fpsLast));
+        frames = 0; fpsLast = now;
+      }
+      requestAnimationFrame(tickFps);
+    }
+    function startFps() { if (fpsRunning || !el.isConnected) return; fpsRunning = true; requestAnimationFrame(tickFps); }
+    startFps();
+    window.__wpResumeHooks.push(startFps);
+
+    // Format bytes into a human-readable form
+    function fmtBytes(b) {
+      if (b == null) return '--';
+      if (b < 1024) return b + ' B';
+      if (b < 1024*1024) return (b/1024).toFixed(1) + ' KB';
+      if (b < 1024*1024*1024) return (b/1024/1024).toFixed(1) + ' MB';
+      return (b/1024/1024/1024).toFixed(2) + ' GB';
+    }
+    function fmtUptime(s) {
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = Math.floor(s % 60);
+      if (d > 0) return `${d}d ${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
+      return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
+    }
+
+    async function refreshSys() {
+      // Render paused/hidden window: do not request data (the interval just
+      // it waits), do not touch the DOM — the compositor stays calm
+      if (!el.isConnected || window.__wpPaused || document.hidden) return;
+
+      // FPS and uptime locally
+      fpsEl.textContent = fpsVal;
+      wincountEl.textContent = openWindows.length;
+
+      // Real data via Tauri
+      if (isTauriReady()) {
+        try {
+          const info = await tauriInvoke('get_system_info', {});
+          // CPU
+          if (info.cpu) {
+            const cpu = Math.round(info.cpu.usage || 0);
+            cpuEl.textContent = cpu + '%';
+            cpuBar.style.width = cpu + '%';
+            cpuBar.className = 'sys-bar-fill sys-cpu-bar ' + barClass(cpu);
+            cpuName.textContent = info.cpu.name || 'unknown';
+            cpuInfo.textContent = `${info.cpu.count || 0} cores · ${Math.round((info.cpu.frequency_mhz || 0))} MHz`;
+          }
+          // GPU (real usage via PDH in Rust; while data is not ready — "--")
+          if (info.gpu && info.gpu.percent != null) {
+            const g = Math.min(100, Math.max(0, Math.round(info.gpu.percent)));
+            gpuEl.textContent = g + '%';
+            gpuBar.style.width = g + '%';
+            gpuBar.className = 'sys-bar-fill sys-gpu-bar ' + barClass(g);
+          } else {
+            gpuEl.textContent = '--';
+          }
+          // RAM
+          if (info.ram) {
+            const pct = info.ram.percent || 0;
+            ramEl.textContent = `${fmtBytes(info.ram.used_bytes)} / ${fmtBytes(info.ram.total_bytes)} (${pct}%)`;
+            ramBar.style.width = pct + '%';
+            ramBar.className = 'sys-bar-fill sys-ram-bar ' + barClass(pct);
+          }
+          // Swap
+          if (info.swap) {
+            const total = info.swap.total_bytes || 0;
+            const used = info.swap.used_bytes || 0;
+            const pct = total > 0 ? Math.round(used / total * 100) : 0;
+            if (total > 0) {
+              swapEl.textContent = `${fmtBytes(used)} / ${fmtBytes(total)} (${pct}%)`;
+              swapBar.style.width = pct + '%';
+              swapBar.className = 'sys-bar-fill sys-swap-bar ' + barClass(pct);
+            } else {
+              swapEl.textContent = 'n/a';
+            }
+          }
+          // Disk
+          if (info.main_disk && info.main_disk.total_bytes != null) {
+            const d = info.main_disk;
+            diskEl.textContent = `${fmtBytes(d.used_bytes)} / ${fmtBytes(d.total_bytes)} (${d.percent}%)`;
+            diskBar.style.width = d.percent + '%';
+            diskBar.className = 'sys-bar-fill sys-disk-bar ' + barClass(d.percent);
+            diskMount.textContent = (d.mount_point || '') + ' (' + (d.name || '') + ')';
+          }
+          // Temperatures (if available)
+          if (info.temperatures && info.temperatures.length > 0) {
+            tempsBlock.style.display = 'block';
+            tempsVal.textContent = info.temperatures.map(t =>
+              `${t.label}: ${t.temperature.toFixed(0)}°C`
+            ).join(' · ');
+          }
+          // Network
+          if (info.networks) {
+            let rx = 0, tx = 0;
+            info.networks.forEach(n => { rx += n.rx_bytes || 0; tx += n.tx_bytes || 0; });
+            netEl.textContent = `↓ ${fmtBytes(rx)}  ↑ ${fmtBytes(tx)}`;
+          }
+          // System info
+          if (info.hostname) hostnameEl.textContent = info.hostname;
+          if (info.os_version) osEl.textContent = info.os_version;
+          if (info.kernel_version) kernelEl.textContent = info.kernel_version;
+          if (info.uptime_seconds != null) uptimeEl.textContent = fmtUptime(info.uptime_seconds);
+        } catch (e) {
+          console.log('get_system_info error:', e);
+          cpuEl.textContent = 'error';
+        }
+      } else {
+        // Fallback to old heuristics in a browser
+        const cpu = Math.round(cpuMeter.load);
+        cpuEl.textContent = cpu + '%';
+        cpuBar.style.width = cpu + '%';
+        gpuEl.textContent = 'n/a (browser)';
+        const ram = getRamInfo();
+        if (ram.usedMB !== null && ram.totalMB) {
+          ramEl.textContent = `${ram.usedMB} / ${ram.totalMB} MB (${ram.percent}%)`;
+          ramBar.style.width = ram.percent + '%';
+        } else ramEl.textContent = 'n/a (browser)';
+        diskEl.textContent = 'n/a (browser)';
+        swapEl.textContent = 'n/a (browser)';
+        const sec = Math.floor(performance.now() / 1000);
+        uptimeEl.textContent = fmtUptime(sec);
+      }
+    }
+    refreshSys();
+    winObj.tick = setInterval(refreshSys, 1000);
+  } else if (type === 'terminal' || type === 'terminal-cmd' || type === 'terminal-ps') {
+    // Simple terminal on div+input, talks to Rust via Tauri events.
+    // We draw the prompt ourselves (cmd.exe does not send a prompt over piped stdin).
+    // Track cd/chdir to update the current directory.
+    let shellArg = null;
+    if (type === 'terminal-cmd') shellArg = 'cmd';
+    else if (type === 'terminal-ps') shellArg = 'powershell';
+    const termContainer = el.querySelector(`#term-${id}`);
+    // Structure:
+    //   .term-output — the whole output (including previous prompt+command lines)
+    //   .term-current-line — the last line with prompt and input
+    termContainer.innerHTML = `
+      <div class="term-output" id="term-out-${id}"></div>
+      <div class="term-current-line" id="term-cur-${id}">
+        <span class="term-prompt" id="term-prompt-${id}"></span>
+        <input type="text" class="term-input" id="term-in-${id}" autocomplete="off" spellcheck="false" />
+      </div>
+    `;
+    const outEl = termContainer.querySelector(`#term-out-${id}`);
+    const inputEl = termContainer.querySelector(`#term-in-${id}`);
+    const promptEl = termContainer.querySelector(`#term-prompt-${id}`);
+    const curLine = termContainer.querySelector(`#term-cur-${id}`);
+    let session = null;
+    let history = [];
+    let historyIdx = -1;
+    let processExited = false;
+    // Current directory and user name (for the prompt)
+    let currentDir = '';
+    let userName = '';
+
+    // Format the path for display (shorten the home folder)
+    function shortPath(p) {
+      if (!p) return '?';
+      // On Windows: C:\Users\User → ~, on Linux: /home/user → ~
+      try {
+        const home = (navigator.userAgent.includes('Windows') ? '' : '');
+        // Do not shorten — show as is
+        return p;
+      } catch (e) { return p; }
+    }
+
+    // Draw the prompt depending on the shell type
+    function buildPromptText() {
+      if (processExited) return '[exited]';
+      const path = currentDir || '?';
+      if (shellArg === 'powershell' || (!shellArg && navigator.userAgent.includes('Win'))) {
+        // PowerShell: PS E:\s\wireframe-desktop>
+        return 'PS ' + path + '>';
+      }
+      if (shellArg === 'cmd') {
+        // cmd: E:\s\wireframe-desktop>
+        return path + '>';
+      }
+      // bash/sh: user@host:~/path$
+      return (userName || 'user') + ':' + shortPath(path) + '$';
+    }
+
+    function updatePrompt() {
+      promptEl.textContent = buildPromptText() + ' ';
+    }
+
+    // Append a line to the output (prompt + command or shell output)
+    function appendOutput(text) {
+      const line = document.createElement('div');
+      line.className = 'term-line';
+      line.textContent = text;
+      outEl.appendChild(line);
+      while (outEl.children.length > 1000) outEl.removeChild(outEl.firstChild);
+      outEl.scrollTop = outEl.scrollHeight;
+    }
+
+    // Raw shell output — just append as is
+    function appendRawOutput(text) {
+      // Split by lines and append each one separately
+      const lines = text.split('\n');
+      lines.forEach((l, i) => {
+        if (l === '' && i === lines.length - 1) return;  // the last one is empty
+        appendOutput(l);
+      });
+    }
+
+    // Handling cd commands — update currentDir locally
+    function processCdCommand(cmd) {
+      const trimmed = cmd.trim();
+      // Windows: cd /d X:\path or chdir /d X:\path
+      const cdMatchWin = trimmed.match(/^(?:cd|chdir)\s+\/d\s+(.+)$/i);
+      if (cdMatchWin) {
+        let target = cdMatchWin[1].trim().replace(/^["']|["']$/g, '');
+        if (/^[A-Za-z]:[\\/]/.test(target) || target.startsWith('\\')) {
+          currentDir = target;
+          updatePrompt();
+        }
+        return;
+      }
+      // Universal cd / chdir / pushd
+      const cdMatch = trimmed.match(/^(?:cd|chdir|pushd)\s+(.+)$/i);
+      if (cdMatch) {
+        let target = cdMatch[1].trim().replace(/^["']|["']$/g, '');
+        if (!target || target === '~') return;
+        if (/^[A-Za-z]:[\\/]/.test(target) || target.startsWith('/') || target.startsWith('\\')) {
+          currentDir = target;
+        } else {
+          const sep = currentDir.includes('\\') ? '\\' : '/';
+          currentDir = currentDir.replace(/[\\/]+$/, '') + sep + target;
+        }
+        updatePrompt();
+        return;
+      }
+    }
+
+    async function startSession() {
+      appendOutput('[checking Tauri IPC...]');
+      try {
+        const osInfo = await tauriInvoke('get_os_info', {});
+        appendOutput('[IPC OK · OS=' + osInfo.os + ' · shell=' + osInfo.shell + ']');
+        // Get the start directory
+        currentDir = await tauriInvoke('get_cwd', {});
+        userName = '';  // can be obtained from env if needed
+        updatePrompt();
+      } catch (e) {
+        appendOutput('[IPC ERROR: ' + e + ']');
+        appendOutput('[Tauri invoke does not work. Terminal is in emulation mode.]');
+        session = -1;
+        return;
+      }
+
+      appendOutput('[starting shell ' + (shellArg ? ' · ' + shellArg : '') + '...]');
+      try {
+        session = await tauriInvoke('term_start', { shell: shellArg });
+        appendOutput('[terminal ready · session ' + session + ']');
+        if (isTauriReady()) {
+          try {
+            await window.tauri_listen('term-stdout-' + session, (e) => {
+              const payload = e.payload != null ? e.payload : JSON.stringify(e);
+              appendRawOutput(payload);
+            });
+            await window.tauri_listen('term-stderr-' + session, (e) => {
+              const l = document.createElement('div');
+              l.className = 'term-line term-stderr';
+              l.textContent = e.payload != null ? e.payload : JSON.stringify(e);
+              outEl.appendChild(l);
+              outEl.scrollTop = outEl.scrollHeight;
+            });
+            await window.tauri_listen('term-exit-' + session, () => {
+              appendOutput('[process exited. close this window and reopen it for a new session.]');
+              processExited = true;
+              updatePrompt();
+            });
+          } catch (listenErr) {
+            appendOutput('[warning: failed to subscribe to events: ' + listenErr + ']');
+          }
+        }
+      } catch (e) {
+        appendOutput('[ERROR term_start: ' + e + ']');
+        appendOutput('[Shell failed to start. Check the Tauri console.]');
+        session = -1;
+      }
+    }
+    startSession();
+
+    async function sendCommand(cmd) {
+      // Append to output: prompt + command (as if the user typed it)
+      appendOutput(buildPromptText() + ' ' + cmd);
+
+      if (session === -1) {
+        appendOutput('[emulation: Tauri is not running]');
+        return;
+      }
+      if (session === null) {
+        appendOutput('[session not ready yet]');
+        return;
+      }
+      if (processExited) {
+        appendOutput('[process ended — restart the window]');
+        return;
+      }
+      // Handle cd locally — update the path for the next prompt
+      processCdCommand(cmd);
+      try {
+        // \r\n for Windows cmd/powershell, \n for bash/sh
+        const sep = (shellArg === 'cmd' || shellArg === 'powershell' || (!shellArg && navigator.userAgent.includes('Win'))) ? '\r\n' : '\n';
+        await tauriInvoke('term_write', { sessionId: session, data: cmd + sep });
+      } catch (e) {
+        appendOutput('[send error: ' + e + ']');
+      }
+    }
+
+    inputEl.addEventListener('keydown', async (e) => {
+      if (e.key === 'Enter') {
+        const cmd = inputEl.value;
+        if (cmd.trim()) {
+          history.unshift(cmd);
+          if (history.length > 100) history.pop();
+        }
+        historyIdx = -1;
+        inputEl.value = '';
+        await sendCommand(cmd);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (historyIdx < history.length - 1) {
+          historyIdx++;
+          inputEl.value = history[historyIdx];
+        }
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (historyIdx > 0) {
+          historyIdx--;
+          inputEl.value = history[historyIdx];
+        } else {
+          historyIdx = -1;
+          inputEl.value = '';
+        }
+      } else if (e.key === 'l' && e.ctrlKey) {
+        e.preventDefault();
+        outEl.innerHTML = '';
+      } else if (e.key === 'Tab') {
+        // Tab — no autocomplete yet, just preventing focus
+        e.preventDefault();
+      }
+    });
+    // Auto-focus
+    setTimeout(() => inputEl.focus(), 100);
+    el.addEventListener('click', (e) => {
+      // Do not steal focus when clicking win-bar or win-close
+      if (!e.target.closest('.win-bar') && !e.target.closest('.win-close')) {
+        inputEl.focus();
+      }
+    });
+
+    winObj.onClose = async () => {
+      if (session && session > 0) {
+        try { await tauriInvoke('term_kill', { sessionId: session }); } catch(e) {}
+      }
+    };
+  } else if (type === 'settings') {
+    const inter = el.querySelector('.set-interactive'),
+          auto = el.querySelector('.set-autolayout'),
+          blurSlider = el.querySelector('.set-blur'),
+          blurVal = el.querySelector('.blur-val'),
+          bgSel = el.querySelector('.set-bgmode'),
+          autostartCb = el.querySelector('.set-autostart'),
+          monitorSel = el.querySelector('.set-monitor'),
+          wallpaperBtn = el.querySelector('.set-wallpaper-btn'),
+          normalBtn = el.querySelector('.set-normal-btn'),
+          wallQSel = el.querySelector('.set-wallquality');
+    inter.checked = interactive; auto.checked = autoLayout; blurSlider.value = windowBlur; blurVal.textContent = windowBlur + 'px'; bgSel.value = bgMode; wallQSel.value = wallQuality;
+    // Initial state of window-mode buttons (which mode is active now)
+    setWallBtnsUI(window.__wpWallpaperMode === true, el);
+    inter.addEventListener('change', () => setInteractive(inter.checked));
+    auto.addEventListener('change', () => { autoLayout = auto.checked; updateManualModeClass(); if (autoLayout) tileWindows(); ensureHandles(); saveState(); });
+    blurSlider.addEventListener('input', () => { windowBlur = parseInt(blurSlider.value, 10); blurVal.textContent = windowBlur + 'px'; openWindows.forEach(w => w.el.style.setProperty('--win-blur', windowBlur + 'px')); saveState(); });
+    // Window color + color visibility: written to --win-bg of all open windows
+    // (and new ones — createWindow applies the current values)
+    const winColorSw = el.querySelector('.set-wincolor'), tintSlider = el.querySelector('.set-wintint'), tintVal = el.querySelector('.wintint-val');
+    if (winColorSw && tintSlider) {
+      winColorSw.style.background = winColor;
+      tintSlider.value = winTint; tintVal.textContent = winTint + '%';
+      winColorSw.addEventListener('click', () => openColorPicker(winColorSw, winColor, hex => { winColor = hex; winColorSw.style.background = hex; applyWinStyle(); saveState(); }));
+      tintSlider.addEventListener('input', () => { winTint = parseInt(tintSlider.value, 10) || 0; tintVal.textContent = winTint + '%'; applyWinStyle(); saveState(); });
+    }
+    bgSel.addEventListener('change', () => { setBgMode(bgSel.value); saveState(); });
+    wallQSel.addEventListener('change', () => { wallQuality = wallQSel.value; saveState(); applyWallQuality(window.__wpWallpaperMode === true); });
+
+    // Autostart — load the current state
+    if (isTauriReady()) {
+      tauriInvoke('is_autostart_enabled', {}).then(en => { autostartCb.checked = !!en; }).catch(()=>{});
+      // Monitor list
+      tauriInvoke('list_monitors', {}).then(monitors => {
+        monitorSel.innerHTML = '';
+        monitors.forEach(m => {
+          const opt = document.createElement('option');
+          opt.value = m.index;
+          opt.textContent = `${m.name} (${m.size.width}×${m.size.height})`;
+          monitorSel.appendChild(opt);
+        });
+        if (monitors.length === 0) {
+          const opt = document.createElement('option');
+          opt.value = 0; opt.textContent = 'Default';
+          monitorSel.appendChild(opt);
+        }
+      }).catch(()=>{});
+    }
+    autostartCb.addEventListener('change', () => {
+      if (!isTauriReady()) { autostartCb.checked = false; showToast('Tauri is not running', 'err'); return; }
+      tauriInvoke('set_autostart', { enabled: autostartCb.checked }).catch(e => {
+        showToast('Autostart error: ' + e, 'err');
+        autostartCb.checked = !autostartCb.checked;
+      });
+    });
+    // Set as wallpaper — frameless window, always at the bottom, filling the monitor
+    wallpaperBtn.addEventListener('click', async () => {
+      if (!isTauriReady()) { showToast('Tauri is not running', 'err'); return; }
+      const monitorIdx = parseInt(monitorSel.value, 10) || 0;
+      try {
+        const r = await tauriInvoke('set_as_wallpaper', { monitorIndex: monitorIdx });
+        if (r) {
+          // Wallpaper mode: apply the chosen quality (FPS/resolution)
+          setWallBtnsUI(true, el);
+          window.__wpWallpaperMode = true;
+          applyWallQuality(true);
+          // without popups: wallpaper mode turns on silently
+        }
+      } catch (e) {
+        showToast('Failed to set wallpaper: ' + e, 'err');
+      }
+    });
+    // Normal mode — call Rust unset_wallpaper
+    normalBtn.addEventListener('click', async () => {
+      if (!isTauriReady()) { showToast('Tauri is not running', 'err'); return; }
+      try {
+        await tauriInvoke('unset_wallpaper', {});
+        // Normal mode: full render (60 FPS, 1x)
+        setWallBtnsUI(false, el);
+        window.__wpWallpaperMode = false;
+        applyWallQuality(false);
+      } catch (e) {
+        showToast('Error while restoring: ' + e + ' — try restarting the app.', 'err');
+      }
+    });
+  } else if (type === 'background') {
+    const bgSel = el.querySelector('.bg-mode-select'), smokeSwatches = el.querySelectorAll('.bg-smoke-only .cp-swatch'), presetsEl = el.querySelector('.bg-mode-presets'), presetsWrap = presetsEl ? presetsEl.closest('.set-row') : null, colorsEl = el.querySelector('.bg-shader-colors'), speedSlider = el.querySelector('.bg-speed'), speedVal = el.querySelector('.bg-speed-val'), smokeOnly = el.querySelector('.bg-smoke-only'), shaderOnly = el.querySelector('.bg-shader-only');
+    /* Update UI for the current mode: show the settings block of THIS mode
+       (each background has its own color set), speed, presets. Called on
+       window opening and on mode change in the select. */
+    function refreshBgUI() {
+      const isSh = isShaderMode(bgMode);
+      const isSmoke = bgMode === 'smoke';
+      smokeOnly.style.display = isSmoke ? '' : 'none';
+      shaderOnly.style.display = isSh ? '' : 'none';
+      // Presets — only for modes with colors (smoke / shader ones)
+      if (presetsWrap) presetsWrap.style.display = (isSmoke || isSh) ? '' : 'none';
+      bgSel.value = bgMode;
+      // Per-mode speed: smoke stores its multiplier as smokeSpeed (0.25x step),
+      // shader ones — bgSettings[mode].speed (0..2 time multiplier)
+      const st = bgSetting(bgMode);
+      const sliderV = isSh ? Math.round((st.speed !== undefined ? st.speed : 1.0) * 100) : Math.round(smokeSpeed / 0.25 * 100);
+      speedSlider.value = sliderV;
+      speedVal.textContent = (sliderV / 100).toFixed(2) + '×';
+      // Smoke swatches — the smokePalette palette. Shader mode colors —
+      // DYNAMIC rows: each background has its own set (flows — "Peaks",
+      // Sky — "Cloud light"/"Sun glow" etc.)
+      smokeSwatches.forEach(sw => {
+        const key = sw.dataset.key;
+        if (smokePalette[key]) sw.style.background = rgbToHex(...smokePalette[key]);
+      });
+      if (colorsEl) {
+        colorsEl.innerHTML = '';
+        if (isSh) {
+          (SHADER_COLOR_KEYS[bgMode] || []).forEach(pair => {
+            const key = pair[0], label = pair[1];
+            const row = document.createElement('div'); row.className = 'cp-swatch-row'; row.innerHTML = `<span>${label}</span><div class="cp-swatch"></div>`;
+            const sw = row.querySelector('.cp-swatch');
+            sw.style.background = bgSetting(bgMode)[key] || '#888888';
+            sw.addEventListener('click', () => {
+              const s = bgSetting(bgMode);
+              openColorPicker(sw, s[key] || '#888888', hex => { s[key] = hex; sw.style.background = hex; applyShaderColors(bgMode); saveState(); });
+            });
+            colorsEl.appendChild(row);
+          });
+        }
+      }
+      buildPresetCards();
+    }
+    /* Preset cards of the CURRENT mode (6 items, stored per-mode in
+       bgSettings[mode].presets):
+       Left-click — load preset colors, right-click — instantly save current
+       mode colors (without the editor window). */
+    function buildPresetCards() {
+      if (!presetsEl) return;
+      presetsEl.innerHTML = '';
+      if (!(bgMode === 'smoke' || isShaderMode(bgMode))) return;
+      ensurePresets(bgMode);
+      bgSettings[bgMode].presets.forEach((colors, idx) => {
+        const d = document.createElement('div'); d.className = 'bg-preset';
+        d.style.background = `linear-gradient(90deg, ${colors.join(',')})`;
+        d.addEventListener('click', () => { applyModeColors(bgMode, colors.slice()); refreshBgUI(); saveState(); });
+        d.addEventListener('contextmenu', e => {
+          e.preventDefault(); e.stopPropagation();
+          const cur = modeColors(bgMode);
+          bgSettings[bgMode].presets[idx] = cur;
+          d.style.background = `linear-gradient(90deg, ${cur.join(',')})`;
+          saveState();
+          // No notification: saving silently, the card shows new colors immediately
+        });
+        presetsEl.appendChild(d);
+      });
+    }
+    refreshBgUI();
+
+    bgSel.addEventListener('change', () => { setBgMode(bgSel.value); refreshBgUI(); saveState(); });
+    smokeSwatches.forEach(sw => {
+      sw.addEventListener('click', () => {
+        // Smoke palette (Dark/Mid/Bright/White) — as before
+        const key = sw.dataset.key;
+        if (!smokePalette[key]) return;
+        openColorPicker(sw, rgbToHex(...smokePalette[key]), hex => {
+          const rgb = hexToRgb(hex); if (!rgb) return;
+          smokePalette[key] = rgb;
+          sw.style.background = hex;
+          syncSmokeUniforms();
+          saveState();
+        });
+      });
+    });
+
+    speedSlider.addEventListener('input', () => {
+      const v = parseInt(speedSlider.value, 10) / 100;
+      if (isShaderMode(bgMode)) {
+        // Shader background speed — time multiplier 0..2, per-mode
+        bgSetting(bgMode).speed = v;
+        shaderFrameLast = 0; // throttling reset so the speed applies immediately
+      } else {
+        smokeSpeed = v * 0.25;
+      }
+      speedVal.textContent = v.toFixed(2) + '×';
+      saveState();
+    });
+  }
+
+  el.addEventListener('mousedown', () => { openWindows.forEach(w => w.el.classList.remove('focused')); el.classList.add('focused'); });
+  el.querySelector('.win-close').addEventListener('click', e => {
+    e.stopPropagation(); if (!interactive) { e.currentTarget.style.transform = 'scale(0.9)'; setTimeout(() => { if (e.currentTarget) e.currentTarget.style.transform = ''; }, 100); return; }
+    if (winObj.tick) clearInterval(winObj.tick); if (winObj.diskTick) clearInterval(winObj.diskTick); if (winObj.onClose) winObj.onClose();
+    el.remove(); const idx = openWindows.indexOf(winObj); if (idx !== -1) openWindows.splice(idx, 1); tileWindows(); saveState();
+  });
+
+  const bar = el.querySelector('.win-bar'); let dragging = false, offX = 0, offY = 0, dragMoved = false;
+  bar.addEventListener('mousedown', e => { if (e.button !== 0) return; if (e.target.closest('.win-close')) return; if (!interactive) return; dragging = true; dragMoved = false; const r = el.getBoundingClientRect(); offX = e.clientX - r.left; offY = e.clientY - r.top; el.style.transition = 'none'; el.classList.add('dragging'); e.preventDefault(); });
+  addEventListener('mousemove', e => { if (!dragging) return; dragMoved = true; let nx = e.clientX - offX, ny = e.clientY - offY; nx = Math.min(Math.max(nx, -40), innerWidth - 60); ny = Math.min(Math.max(ny, 0), innerHeight - 40); el.style.left = nx + 'px'; el.style.top = ny + 'px'; winObj.x = nx; winObj.y = ny; });
+  addEventListener('mouseup', () => { if (!dragging) return; dragging = false; el.classList.remove('dragging'); if (!dragMoved) { el.style.transition = 'left 0.25s, top 0.25s'; return; } if (autoLayout) swapToNearestSlot(winObj); else el.style.transition = 'left 0.25s, top 0.25s'; saveState(); });
+
+  setupResizeHandles(winObj);
+  openWindows.forEach(w => w.el.classList.remove('focused')); el.classList.add('focused');
+  if (!isLoad) { tileWindows(); saveState(); }
+  return winObj;
+}
+
+function ensureHandles() { openWindows.forEach(win => { if (!win.el.querySelector('.win-handle')) { ['tl','tr','bl','br'].forEach(c => { const h = document.createElement('div'); h.className = 'win-handle ' + c; win.el.appendChild(h); }); setupResizeHandles(win); } }); }
+function swapToNearestSlot(draggedWin) {
+  const rects = computeLayout(); if (!rects.length) return; const dcx = draggedWin.x + draggedWin.w / 2, dcy = draggedWin.y + draggedWin.h / 2; const dragIdx = openWindows.indexOf(draggedWin); if (dragIdx === -1) return;
+  let bestIdx = dragIdx, bestDist = Infinity; rects.forEach((r, i) => { const rcx = r.x + r.w / 2, rcy = r.y + r.h / 2; const dist = (rcx - dcx) ** 2 + (rcy - dcy) ** 2; if (dist < bestDist) { bestDist = dist; bestIdx = i; } });
+  if (bestIdx !== dragIdx) { [openWindows[dragIdx], openWindows[bestIdx]] = [openWindows[bestIdx], openWindows[dragIdx]]; }
+  tileWindows(); draggedWin.el.style.zIndex = 600; setTimeout(() => { if (draggedWin.el.isConnected) draggedWin.el.style.zIndex = ''; }, 350);
+}
+function setupResizeHandles(win) {
+  const el = win.el; el.querySelectorAll('.win-handle').forEach(h => {
+    if (h._resizeBound) return; h._resizeBound = true;
+    let corner = ''; if (h.classList.contains('tl')) corner = 'tl'; else if (h.classList.contains('tr')) corner = 'tr'; else if (h.classList.contains('bl')) corner = 'bl'; else if (h.classList.contains('br')) corner = 'br';
+    let resizing = false, sx = 0, sy = 0, startL = 0, startT = 0, startW = 0, startH = 0;
+    h.addEventListener('mousedown', e => { if (e.button !== 0) return; if (!interactive) return; if (autoLayout) return; resizing = true; sx = e.clientX; sy = e.clientY; const rect = el.getBoundingClientRect(); startL = rect.left; startT = rect.top; startW = rect.width; startH = rect.height; el.style.transition = 'none'; e.preventDefault(); e.stopPropagation(); });
+    addEventListener('mousemove', e => {
+      if (!resizing) return; const dx = e.clientX - sx; const dy = e.clientY - sy; let nl = startL, nt = startT, nw = startW, nh = startH;
+      if (corner === 'tl') { nl = startL + dx; nt = startT + dy; nw = startW - dx; nh = startH - dy; } else if (corner === 'tr') { nt = startT + dy; nw = startW + dx; nh = startH - dy; } else if (corner === 'bl') { nl = startL + dx; nw = startW - dx; nh = startH + dy; } else if (corner === 'br') { nw = startW + dx; nh = startH + dy; }
+      const minW = 140, minH = 90; if (nw < minW) { if (corner === 'tl' || corner === 'bl') nl = startL + startW - minW; nw = minW; } if (nh < minH) { if (corner === 'tl' || corner === 'tr') nt = startT + startH - minH; nh = minH; }
+      el.style.left = nl + 'px'; el.style.top = nt + 'px'; el.style.width = nw + 'px'; el.style.height = nh + 'px'; win.x = nl; win.y = nt; win.w = nw; win.h = nh; fitFont(win, nw, nh);
+    });
+    addEventListener('mouseup', () => { if (!resizing) return; resizing = false; el.style.transition = 'left 0.2s, top 0.2s, width 0.2s, height 0.2s'; saveState(); });
+  });
+}
+function updateManualModeClass() { document.body.classList.toggle('manual-mode', interactive && !autoLayout); }
+
+let ctxOpen = false;
+function showCtxMenu(x, y) { ctxMenu.classList.add('show'); ctxOpen = true; const mw = 210, mh = 260; let px = x, py = y; if (px + mw > innerWidth) px = innerWidth - mw - 8; if (py + mh > innerHeight) py = innerHeight - mh - 8; ctxMenu.style.left = px + 'px'; ctxMenu.style.top = py + 'px'; }
+function hideCtxMenu() { ctxMenu.classList.remove('show'); ctxOpen = false; }
+[canvas, smokeCanvas, shaderCanvas].forEach(cv => { cv.addEventListener('contextmenu', e => { e.preventDefault(); hideCtxMenu(); if (!interactive) return; requestAnimationFrame(() => showCtxMenu(e.clientX, e.clientY)); }); });
+ctxMenu.querySelectorAll('.ctx-item').forEach(btn => { btn.addEventListener('click', e => { e.stopPropagation(); hideCtxMenu(); createWindow(btn.dataset.type); }); });
+document.addEventListener('mousedown', e => { if (ctxOpen && !ctxMenu.contains(e.target)) hideCtxMenu(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') hideCtxMenu(); });
+document.addEventListener('contextmenu', e => { if (e.target.closest('input, textarea, select, button')) return; e.preventDefault(); });
+
+function resize() { resize2d(); resizeSmoke(); resizeShader(); }
+addEventListener('resize', () => { resize(); if (autoLayout) tileWindows(); });
+createRandom(); createCube(); createBounce(); setBgMode(bgMode); resize();
+
+addEventListener('load', async () => {
+  const loaded = await loadState();
+  if (!loaded) { createWindow('clock'); setTimeout(() => createWindow('system'), 100); setTimeout(() => createWindow('calendar'), 200); }
+  updateManualModeClass(); document.body.classList.toggle('no-move', !interactive);
+});
+
+// === Interactive zones for the Rust mouse hook ===
+// Rust forwards clicks/wheel to the webview ONLY when the physical click hit
+// one of the app windows (.win, popup panels, context menu).
+// Clicks outside zones pass to the icon layer as is — desktop icons
+// move/get selected without stutter. Coordinates are CSS pixels relative
+// the wallpaper window; Rust converts them into physical screen coords (MON_X + css*dpr).
+(function () {
+  let lastKey = '';
+  let pushing = false;
+  function pushRects() {
+    if (pushing) return;
+    pushing = true;
+    setTimeout(() => { pushing = false; }, 30);
+    try {
+      if (!window.tauri_invoke) return;
+      const els = document.querySelectorAll('.win, .cp-popup, #ctxMenu.show');
+      const parts = [];
+      for (let i = 0; i < els.length; i++) {
+        const r = els[i].getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) continue;
+        parts.push(Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom));
+      }
+      // While the app context menu or a popup panel is open —
+      // add the ENTIRE window as a zone: a click past the menu reaches the webview and
+      // closes it (menus and panels close on desktop click as before)
+      if (ctxOpen || document.querySelector('.cp-popup')) {
+        parts.push(0, 0, innerWidth, innerHeight);
+      }
+      const dpr = window.devicePixelRatio || 1;
+      const key = parts.join(',') + '|' + dpr;
+      if (key === lastKey) return;
+      lastKey = key;
+      window.tauri_invoke('set_interactive_rects', { rects: parts, dpr: dpr });
+    } catch (e) { /* wallpaper works without zones too: clicks just go to the desktop */ }
+  }
+  setInterval(pushRects, 60);
+  addEventListener('resize', pushRects);
+  addEventListener('load', pushRects);
+  document.addEventListener('DOMContentLoaded', pushRects);
+})();
+</script>
+</body>
+</html>
