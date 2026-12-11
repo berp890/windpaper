@@ -1,64 +1,43 @@
-# windppaper
+<img src="src-tauri/icons/icon.png" align="right" width="350" alt="Windpaper logo" />
 
-Desktop wallpaper app for Windows 10/11: an **animated background with desktop windows** (clock, calendar, task manager, terminals, settings) that is embedded **into the desktop itself** (behind your icons, Win+D-proof) — Lively-style, no browser needed.
+# Windpaper
 
-![icon](src-tauri/icons/128x128.png)
+Live wallpapers for Windows with widgets and WebGL backgrounds. Rust + Tauri.
 
-## Features
+README is relevant for version `v1.0.0`
 
-- **Animated backgrounds**: WebGL smoke + shader scenes (Clouds, Aurora, Nebula, Light flows, Ink, Sky) and 2D modes (random contours, wireframe cube, bounce). Per-mode colors, presets, speed and quality.
-- **Real wallpaper mode**: the window is embedded into the desktop (Progman/WorkerW + watchdog), stays behind icons, survives Win+D and explorer restarts.
-- **Desktop windows**: clock+date, calendar, task manager (real CPU/RAM/GPU/disk via sysinfo + PDH), CMD / PowerShell / bash terminals, settings, background editor.
-- **Window color**: every widget window tints to any color, with a visibility slider (0% = pure blur).
-- **Power saving**: occlusion detection (GPU drops to 0 when the desktop is covered), pause on fullscreen, eco/normal/high quality presets, 30-60 FPS limits, per-mode shader quality.
-- **Tray icon** with Show/Hide/Quit, single-instance guard, autostart support.
-- **Multi-monitor**: choose which monitor the wallpaper attaches to.
+<br clear="right"/>
 
-## Requirements
+## What it does
 
-- Windows 10/11 (dual monitor works, tested on Win10)
-- [Rust](https://rustup.rs/) (stable) with the MSVC toolchain
-- [Node.js](https://nodejs.org/) (any recent LTS)
-- WebView2 runtime (preinstalled on Win11, usually present on Win10)
+**Widgets on the wallpaper:** clock+date, calendar, system info, terminal (cmd/powershell/auto), settings, background. Each one has visibility, color, and blur controls.
 
-## Build and run
+**Modes:** starts as a normal app, goes to the desktop with one button.
 
-```powershell
-# 1. unzip the project, e.g. to E:\windppaper
-cd E:\windppaper
+**Layout:** auto-layout on — windows snap to a grid; off — drag and resize freely.
 
-# 2. install frontend deps (once)
-npm install
+**Monitors & quality:** pick a monitor, three profiles — High (60fps, 1x), Normal (30fps, 0.75x), Eco (30fps, 0.5x).
 
-# 3. dev mode (first run compiles Rust — takes a few minutes)
-npm run dev
+**Optimization:** wallpaper is split into a 400-tile grid. If more than 90% is covered, the background pauses.
 
-# 4. release build
-npm run build
-```
+**Tray:** hide/show wallpaper, kill background processes.
 
-The exe ends up in `src-tauri/target/release/windppaper.exe` (~10 MB, fully offline).
+## Backgrounds
 
-### One-time toolchain setup
+10 of them: smoke waves, random, cube, bounce, clouds, aurora, nebula, light flows, ink, sky.
 
-1. Rust: https://win.rustup.rs/x86_64 → run `rustup-init.exe` → Enter (default) → reopen the terminal.
-2. **Microsoft Visual C++ Build Tools**: https://visualstudio.microsoft.com/visual-cpp-build-tools/ → tick "Desktop development with C++".
-3. Node.js LTS: https://nodejs.org
+Each has color controls for most elements, 6 built-in presets, and saving your own (right-click a preset to store current colors). Background speed is adjustable too.
 
-If npm is slow:
+## Screenshots
 
-```powershell
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-npm config set registry https://registry.npmmirror.com
-```
-
-## Settings storage
-
-`C:\Users\<user>\AppData\Roaming\com.windppaper.app\settings.json` — all colors, presets, window layout and wallpaper quality. Reset = delete the file.
-
-## Notes
-
-- **Set as wallpaper** embeds the window into the desktop (behind icons). **Normal mode** returns it to a regular window.
-- The wallpaper freezes when fully covered by another window (GPU → 0) and resumes automatically.
-- Quality presets: Eco · 30 FPS · 0.5x / Normal · 30 FPS · 0.75x / High · 60 FPS · 1x. Shader scenes additionally reduce noise octaves on lower presets.
-- This build has **no music/audio features** — the background is pure procedural animation.
+<table>
+<tr>
+<td width="50%" valign="top" align="left">
+<p align="center"><img src="/screenshots/1.jpg" width="100%" alt="Clans" /></p>
+</ul>
+</td>
+<td width="50%" valign="top" align="left">
+<p align="center"><img src="screenshots/2.jpg" width="100%" alt="Multimapping" /></p>
+</ul>
+</td>
+</tr>
