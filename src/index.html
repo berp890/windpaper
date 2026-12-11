@@ -125,6 +125,9 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
   .cp-hex-row input { flex: 1; background: #0d0d0d; color: #ccc; border: 1px solid #333; border-radius: 5px; padding: 4px 8px; outline: none; }
   .bg-presets { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; }
   .bg-preset { height: 22px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.15); cursor: pointer; }
+  /* Delete button for a custom background (next to the Mode select) */
+  .bg-del-btn { background: none; border: 1px solid rgba(200,60,60,0.45); color: #ff8888; font-family: inherit; font-size: 11px; cursor: pointer; padding: 2px 8px; border-radius: 6px; flex: none; }
+  .bg-del-btn:hover { background: rgba(200,60,60,0.25); color: #ffaaaa; }
   .bg-speed-label { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #b0b0b0; }
   .slider-generic { width: 100%; height: 3px; background: var(--win-accent-line, #333); border-radius: 3px; outline: none; cursor: pointer; margin-top: 4px; }
   .slider-generic::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; background: var(--win-accent, #8fd6ff); border-radius: 50%; }
@@ -160,6 +163,7 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
 <canvas id="bg"></canvas>
 <canvas id="smokeCanvas"></canvas>
 <canvas id="shaderCanvas"></canvas>
+<div id="customBg" style="position:fixed;inset:0;width:100%;height:100%;display:none;z-index:0;overflow:hidden;pointer-events:none;"></div>
 
 <!-- Diagnostics — shown only if something is wrong -->
 <div id="diag" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.9);color:#8fff9a;border:1px solid #2a2a2a;padding:20px 30px;font-family:Consolas,monospace;font-size:13px;z-index:9999;display:none;max-width:90%;white-space:pre-wrap;text-align:center;"></div>
@@ -384,7 +388,7 @@ function updateParticles(f) { const k = f || 1; const alive = []; particles.forE
 function rotate(p) { let {x,y,z} = p; let cX = Math.cos(rotX), sX = Math.sin(rotX); let y1 = y*cX - z*sX, z1 = y*sX + z*cX; y = y1; z = z1; let cY = Math.cos(rotY), sY = Math.sin(rotY); let x1 = x*cY + z*sY, z2 = -x*sY + z*cY; return {x:x1, y, z:z2}; }
 function project(p) { const d = 500, s = d/(d+p.z); return {x: cx()+p.x*s, y: cy()+p.y*s}; }
 let last2dFrame = 0;
-function loop2d() { if (bgMode === 'smoke') { loop2dRunning = false; return; } loop2dRunning = true;
+function loop2d() { if (bgMode === 'smoke' || isCustomMode(bgMode)) { loop2dRunning = false; return; } loop2dRunning = true;
   const real = performance.now(); const minFrame = 1000 / (window.__wallFps || 60);
   // Frames between thresholds are skipped (limit comes from window.__wallFps),
   // animation speed is compensated by factor f over the real delta
@@ -454,6 +458,89 @@ document.addEventListener('visibilitychange', () => {
 
 const SHADER_MODES = ['clouds', 'aurora', 'nebula', 'flows', 'ink', 'sky'];
 function isShaderMode(m) { return SHADER_MODES.indexOf(m) !== -1; }
+
+/* ===== CUSTOM BACKGROUNDS (user files: video / webp-gif / html) =====
+   The list lives in settings (customBgs), the FILES live in
+   <config>/backgrounds/<Name>/ — a COPY, not a link: if the original is
+   deleted, the background keeps working. Custom bgMode = 'custom:<Name>'. */
+let customBgs = [];
+function isCustomMode(m) { return typeof m === 'string' && m.indexOf('custom:') === 0; }
+function customBgEntry(m) { const n = (m || '').slice(7); return customBgs.find(b => b.name === n) || null; }
+function isVideoExt(f) { f = (f || '').toLowerCase(); return ['.mp4', '.webm', '.mov', '.m4v', '.mkv'].some(e => f.endsWith(e)); }
+function isImageExt(f) { f = (f || '').toLowerCase(); return ['.webp', '.gif', '.png', '.jpg', '.jpeg'].some(e => f.endsWith(e)); }
+/* asset:// URL for a local file (WebView2: http://asset.localhost/...) */
+function assetUrl(p) {
+  try { if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.convertFileSrc === 'function') return window.__TAURI_INTERNALS__.convertFileSrc(p); } catch (e) {}
+  return 'http://asset.localhost/' + encodeURIComponent(p);
+}
+let _customRoot = null;
+async function customRoot() {
+  if (_customRoot) return _customRoot;
+  _customRoot = await tauriInvoke('custom_bg_root', {});
+  return _customRoot;
+}
+/* Full media release of the custom layer. Called when LEAVING a custom
+   background: a hidden <video> keeps its decoded-frame pool and source
+   buffers alive in the renderer (one WebView2 process was seen at ~120MB
+   with a parked video background). Explicit src reset + load() forces
+   Chromium to free the media resources immediately. */
+function releaseCustomMedia(cbl) {
+  if (!cbl || !cbl.firstChild) return;
+  const m = cbl.firstChild;
+  try {
+    if (m.tagName === 'VIDEO' || m.tagName === 'AUDIO') {
+      m.pause();
+      m.removeAttribute('src');
+      m.load();
+    }
+  } catch (e) {}
+  cbl.innerHTML = '';
+  delete cbl.dataset.sig;
+}
+/* Build / refresh the media element of the current custom background */
+async function applyCustomBgMedia() {
+  const cbl = document.getElementById('customBg');
+  if (!cbl || !isCustomMode(bgMode)) return;
+  const entry = customBgEntry(bgMode);
+  if (!entry) { setBgModeFallback('smoke'); return; }
+  let root;
+  try { root = await customRoot(); } catch (e) { showToast('Custom background path error: ' + e, 'err'); return; }
+  const full = [root, entry.name, entry.file].join('/');
+  const sig = entry.name + '|' + entry.file;
+  if (cbl.dataset.sig !== sig) {
+    cbl.dataset.sig = sig;
+    cbl.innerHTML = '';
+    let el;
+    if (entry.kind === 'html') {
+      el = document.createElement('iframe');
+      el.setAttribute('scrolling', 'no');
+      el.setAttribute('allow', 'autoplay');
+    } else if (entry.kind === 'video') {
+      el = document.createElement('video');
+      el.autoplay = true; el.loop = true; el.muted = true;
+      el.setAttribute('playsinline', '');
+      el.addEventListener('error', () => showToast('Cannot play video: ' + entry.file, 'err'));
+    } else {
+      el = document.createElement('img');
+      el.alt = '';
+      el.addEventListener('error', () => showToast('Cannot load image: ' + entry.file, 'err'));
+    }
+    el.style.cssText = 'width:100%;height:100%;object-fit:cover;border:0;display:block;pointer-events:none;';
+    el.src = assetUrl(full);
+    cbl.appendChild(el);
+  }
+  const el = cbl.firstChild;
+  if (!el) return;
+  /* blur(0px) still makes Chromium run a fullscreen filter pass over the
+     video EVERY frame — a real GPU cost for zero visible effect. Set the
+     filter only when blur is actually on. */
+  el.style.filter = (entry.blur && entry.blur > 0) ? 'blur(' + entry.blur + 'px)' : '';
+  if (entry.kind === 'video') {
+    const rate = (entry.speed && entry.speed > 0) ? entry.speed : 1;
+    if (Math.abs(el.playbackRate - rate) > 0.001) el.playbackRate = rate;
+    if (el.paused) { const p = el.play(); if (p && p.catch) p.catch(() => {}); }
+  }
+}
 
 const shaderCanvas = document.getElementById('shaderCanvas');
 const sgl = shaderCanvas.getContext('webgl2') || shaderCanvas.getContext('webgl');
@@ -901,6 +988,10 @@ window.__wpSetPaused = function (v) {
     canvas.style.display = 'none';
     smokeCanvas.style.display = 'none';
     shaderCanvas.style.display = 'none';
+    // Custom video: pause the element itself — while the media clock runs,
+    // Chromium keeps decoding frames even with visibility:hidden.
+    var cbl = document.getElementById('customBg');
+    if (cbl) { var mv = cbl.querySelector('video'); if (mv && !mv.paused) mv.pause(); }
   } else {
     // RESUME: show content, restore the canvas by bgMode,
     // restart the rAF loops via resume hooks.
@@ -928,6 +1019,10 @@ window.__wpSetPaused = function (v) {
       if (!window.__wpPaused && isShaderMode(bgMode) && !shaderRunning && !document.hidden) {
         applyShaderMode(bgMode);
       }
+      // Custom background: rebuild/refresh media (resumes the video too)
+      if (!window.__wpPaused && isCustomMode(bgMode) && !document.hidden) {
+        applyCustomBgMedia();
+      }
     }).catch(function () { if (++tries < 50) setTimeout(subscribe, 300); });
     // The backend reports wallpaper mode on/off (the wp-wallpaper event).
     // IMPORTANT: when the app starts in wallpaper mode (auto-restore) the backend
@@ -954,9 +1049,19 @@ const smokeOk = initSmoke(); if (smokeOk) { resizeSmoke(); applyGlState(); rende
 function applyCanvasVisibility() {
   const isSmoke = bgMode === 'smoke';
   const isSh = isShaderMode(bgMode);
+  const isCustom = isCustomMode(bgMode);
   smokeCanvas.style.display = isSmoke ? 'block' : 'none';
-  canvas.style.display = (!isSmoke && !isSh) ? 'block' : 'none';
+  canvas.style.display = (!isSmoke && !isSh && !isCustom) ? 'block' : 'none';
   shaderCanvas.style.display = isSh ? 'block' : 'none';
+  // Custom background layer: video/webp-gif/html from the user's file.
+  // Leaving a custom background fully releases its media — a hidden video
+  // otherwise keeps its decoded-frame buffers in the renderer.
+  const cbl = document.getElementById('customBg');
+  if (cbl) {
+    cbl.style.display = isCustom ? 'block' : 'none';
+    if (isCustom) applyCustomBgMedia();
+    else releaseCustomMedia(cbl);
+  }
 }
 function setBgMode(m) {
   bgMode = m;
@@ -964,6 +1069,11 @@ function setBgMode(m) {
   // Quality limits — for the SETTINGS of the NEW mode (per-mode bgSettings.quality).
   // BEFORE startShader: the program is built right away with the needed octave count (FBM_OCT).
   updateQualityForMode();
+  if (isCustomMode(m)) {
+    // Custom file background: canvases are hidden, the media element is
+    // (re)built and started by applyCanvasVisibility → applyCustomBgMedia
+    return;
+  }
   if (m === 'smoke') {
     if (!smokeRunning) { smokeLast = 0; renderSmoke(); }
   } else if (isShaderMode(m)) {
@@ -1091,6 +1201,7 @@ function saveState() {
       palette: smokePalette,
       // Settings of EACH background separately (per-mode colors + speed)
       bgSettings: bgSettings,
+      customBgs: customBgs,
       presets: PRESETS,
       windows: openWindows.map(w => ({ type: w.type, x: w.x, y: w.y, w: w.w, h: w.h }))
     };
@@ -1126,7 +1237,13 @@ async function loadState() {
     } else if (state.palette || state.smokeSpeed !== undefined) {
       bgSettings.smoke.speed = (state.smokeSpeed !== undefined) ? state.smokeSpeed : bgSettings.smoke.speed;
     }
-    
+    // Custom backgrounds (files). Filter broken entries; if the saved bgMode
+    // points to a deleted custom background — fall back to smoke.
+    if (Array.isArray(state.customBgs)) {
+      customBgs = state.customBgs.filter(b => b && b.name && b.file && b.kind);
+    }
+    if (isCustomMode(bgMode) && !customBgEntry(bgMode)) bgMode = 'smoke';
+
     // PER-MODE PRESETS: the old shared state.presets (smoke) migrates into
     // bgSettings.smoke.presets; other modes get the default 6
     if (state.presets && state.presets.length) {
@@ -1294,8 +1411,8 @@ function createWindow(type = 'clock', isLoad = false) {
     else { termTitle = 'shell'; shellArg = null; }
     el.innerHTML = `<div class="win-bar"><span class="win-title">${termTitle} · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body terminal-body" id="term-container-${id}" style="position: relative;"><div id="term-${id}" style="width: 100%; height: 100%; display: flex; flex-direction: column;"></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`;
   }
-  else if (type === 'settings') { el.innerHTML = `<div class="win-bar"><span class="win-title">settings · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Background</span><select class="set-bgmode"><option value="smoke">Smoke waves</option><option value="R">Random</option><option value="C">Cube</option><option value="B">Bounce</option><option value="clouds">Clouds</option><option value="aurora">Aurora</option><option value="nebula">Nebula</option><option value="flows">Light flows</option><option value="ink">Ink</option><option value="sky">Sky</option></select></div><div class="set-sep"></div><div class="set-row"><span>Window blur</span><span class="blur-val" style="color:var(--win-accent,#8fd6ff)">20px</span></div><input type="range" class="slider-generic set-blur" min="0" max="40" value="20"><div class="set-sep"></div><div class="set-row"><span>Window color</span><div class="cp-swatch set-wincolor"></div></div><div class="set-row" style="margin-top:6px"><span>Color visibility</span><span class="blur-val wintint-val" style="color:var(--win-accent,#8fd6ff)">82%</span></div><input type="range" class="slider-generic set-wintint" min="0" max="100" value="82"><div class="set-sep"></div><div class="set-row"><span>Move / RMB</span><input type="checkbox" class="set-interactive" checked></div><div class="set-row"><span>Auto-layout</span><input type="checkbox" class="set-autolayout" checked></div><div class="set-sep"></div><div class="set-row"><span>Autostart</span><input type="checkbox" class="set-autostart"></div><div class="set-row"><span>Monitor</span><select class="set-monitor"><option value="0">Default</option></select></div><div class="set-sep"></div><div class="set-row"><span>Wallpaper quality</span><select class="set-wallquality"><option value="eco">Eco · 30 FPS · 0.5×</option><option value="normal">Normal · 30 FPS · 0.75×</option><option value="high">High · 60 FPS · 1×</option></select></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:6px"><span>Window mode</span><div style="display:flex;gap:6px"><button class="set-wallpaper-btn" style="flex:1">Set as wallpaper</button><button class="set-normal-btn" style="flex:1">Normal mode</button></div></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
-  else if (type === 'background') { el.innerHTML = `<div class="win-bar"><span class="win-title">background · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Mode</span><select class="bg-mode-select"><option value="smoke">Smoke waves</option><option value="R">Random</option><option value="C">Cube</option><option value="B">Bounce</option><option value="clouds">Clouds</option><option value="aurora">Aurora</option><option value="nebula">Nebula</option><option value="flows">Light flows</option><option value="ink">Ink</option><option value="sky">Sky</option></select></div><div class="set-sep"></div><div class="bg-smoke-only"><div class="cp-swatch-row"><span>Dark</span><div class="cp-swatch" data-key="dark"></div></div><div class="cp-swatch-row"><span>Mid</span><div class="cp-swatch" data-key="mid"></div></div><div class="cp-swatch-row"><span>Bright</span><div class="cp-swatch" data-key="bright"></div></div><div class="cp-swatch-row"><span>White</span><div class="cp-swatch" data-key="white"></div></div></div><div class="bg-shader-only"><div class="bg-shader-colors"></div></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:5px"><span>Presets</span><div class="bg-presets bg-mode-presets"></div></div><div class="bg-speed-label"><span>Speed</span><span class="val bg-speed-val">1.20×</span></div><input type="range" class="slider-generic bg-speed" min="0" max="200" value="120"></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
+  else if (type === 'settings') { el.innerHTML = `<div class="win-bar"><span class="win-title">settings · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Window blur</span><span class="blur-val" style="color:var(--win-accent,#8fd6ff)">20px</span></div><input type="range" class="slider-generic set-blur" min="0" max="40" value="20"><div class="set-sep"></div><div class="set-row"><span>Window color</span><div class="cp-swatch set-wincolor"></div></div><div class="set-row" style="margin-top:6px"><span>Color visibility</span><span class="blur-val wintint-val" style="color:var(--win-accent,#8fd6ff)">82%</span></div><input type="range" class="slider-generic set-wintint" min="0" max="100" value="82"><div class="set-sep"></div><div class="set-row"><span>Move / RMB</span><input type="checkbox" class="set-interactive" checked></div><div class="set-row"><span>Auto-layout</span><input type="checkbox" class="set-autolayout" checked></div><div class="set-sep"></div><div class="set-row"><span>Autostart</span><input type="checkbox" class="set-autostart"></div><div class="set-row"><span>Monitor</span><select class="set-monitor"><option value="0">Default</option></select></div><div class="set-sep"></div><div class="set-row"><span>Wallpaper quality</span><select class="set-wallquality"><option value="eco">Eco · 30 FPS · 0.5×</option><option value="normal">Normal · 30 FPS · 0.75×</option><option value="high">High · 60 FPS · 1×</option></select></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:6px"><span>Window mode</span><div style="display:flex;gap:6px"><button class="set-wallpaper-btn" style="flex:1">Set as wallpaper</button><button class="set-normal-btn" style="flex:1">Normal mode</button></div></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
+  else if (type === 'background') { el.innerHTML = `<div class="win-bar"><span class="win-title">background · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Mode</span><select class="bg-mode-select"><option value="smoke">Smoke waves</option><option value="R">Random</option><option value="C">Cube</option><option value="B">Bounce</option><option value="clouds">Clouds</option><option value="aurora">Aurora</option><option value="nebula">Nebula</option><option value="flows">Light flows</option><option value="ink">Ink</option><option value="sky">Sky</option><option value="__add__" data-add="1">+ Add background…</option></select><button class="bg-del-btn" title="Delete this background" style="display:none">✕</button></div><div class="set-sep"></div><div class="bg-smoke-only"><div class="cp-swatch-row"><span>Dark</span><div class="cp-swatch" data-key="dark"></div></div><div class="cp-swatch-row"><span>Mid</span><div class="cp-swatch" data-key="mid"></div></div><div class="cp-swatch-row"><span>Bright</span><div class="cp-swatch" data-key="bright"></div></div><div class="cp-swatch-row"><span>White</span><div class="cp-swatch" data-key="white"></div></div></div><div class="bg-shader-only"><div class="bg-shader-colors"></div></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:5px"><span>Presets</span><div class="bg-presets bg-mode-presets"></div></div><div class="bg-speed-row bg-speed-label"><span>Speed</span><span class="val bg-speed-val">1.20×</span></div><input type="range" class="slider-generic bg-speed" min="0" max="200" value="120"><div class="bg-custom-blur bg-speed-label"><span>Blur</span><span class="val bg-blur-val">0px</span></div><input type="range" class="slider-generic bg-blur" min="0" max="40" value="0"></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
 
   windowsLayer.appendChild(el);
   const winObj = { el, x: 0, y: 0, w: 300, h: 160, tick: null, type };
@@ -1705,13 +1822,12 @@ function createWindow(type = 'clock', isLoad = false) {
           auto = el.querySelector('.set-autolayout'),
           blurSlider = el.querySelector('.set-blur'),
           blurVal = el.querySelector('.blur-val'),
-          bgSel = el.querySelector('.set-bgmode'),
           autostartCb = el.querySelector('.set-autostart'),
           monitorSel = el.querySelector('.set-monitor'),
           wallpaperBtn = el.querySelector('.set-wallpaper-btn'),
           normalBtn = el.querySelector('.set-normal-btn'),
           wallQSel = el.querySelector('.set-wallquality');
-    inter.checked = interactive; auto.checked = autoLayout; blurSlider.value = windowBlur; blurVal.textContent = windowBlur + 'px'; bgSel.value = bgMode; wallQSel.value = wallQuality;
+    inter.checked = interactive; auto.checked = autoLayout; blurSlider.value = windowBlur; blurVal.textContent = windowBlur + 'px'; wallQSel.value = wallQuality;
     // Initial state of window-mode buttons (which mode is active now)
     setWallBtnsUI(window.__wpWallpaperMode === true, el);
     inter.addEventListener('change', () => setInteractive(inter.checked));
@@ -1726,7 +1842,6 @@ function createWindow(type = 'clock', isLoad = false) {
       winColorSw.addEventListener('click', () => openColorPicker(winColorSw, winColor, hex => { winColor = hex; winColorSw.style.background = hex; applyWinStyle(); saveState(); }));
       tintSlider.addEventListener('input', () => { winTint = parseInt(tintSlider.value, 10) || 0; tintVal.textContent = winTint + '%'; applyWinStyle(); saveState(); });
     }
-    bgSel.addEventListener('change', () => { setBgMode(bgSel.value); saveState(); });
     wallQSel.addEventListener('change', () => { wallQuality = wallQSel.value; saveState(); applyWallQuality(window.__wpWallpaperMode === true); });
 
     // Autostart — load the current state
@@ -1786,18 +1901,42 @@ function createWindow(type = 'clock', isLoad = false) {
       }
     });
   } else if (type === 'background') {
-    const bgSel = el.querySelector('.bg-mode-select'), smokeSwatches = el.querySelectorAll('.bg-smoke-only .cp-swatch'), presetsEl = el.querySelector('.bg-mode-presets'), presetsWrap = presetsEl ? presetsEl.closest('.set-row') : null, colorsEl = el.querySelector('.bg-shader-colors'), speedSlider = el.querySelector('.bg-speed'), speedVal = el.querySelector('.bg-speed-val'), smokeOnly = el.querySelector('.bg-smoke-only'), shaderOnly = el.querySelector('.bg-shader-only');
+    const bgSel = el.querySelector('.bg-mode-select'), smokeSwatches = el.querySelectorAll('.bg-smoke-only .cp-swatch'), presetsEl = el.querySelector('.bg-mode-presets'), presetsWrap = presetsEl ? presetsEl.closest('.set-row') : null, colorsEl = el.querySelector('.bg-shader-colors'), speedSlider = el.querySelector('.bg-speed'), speedVal = el.querySelector('.bg-speed-val'), smokeOnly = el.querySelector('.bg-smoke-only'), shaderOnly = el.querySelector('.bg-shader-only'), speedRow = el.querySelector('.bg-speed-row'), blurRow = el.querySelector('.bg-custom-blur'), blurSlider = el.querySelector('.bg-blur'), blurVal2 = el.querySelector('.bg-blur-val'), delBtn = el.querySelector('.bg-del-btn');
     /* Update UI for the current mode: show the settings block of THIS mode
        (each background has its own color set), speed, presets. Called on
        window opening and on mode change in the select. */
     function refreshBgUI() {
       const isSh = isShaderMode(bgMode);
       const isSmoke = bgMode === 'smoke';
+      const isCustom = isCustomMode(bgMode);
+      const entry = isCustom ? customBgEntry(bgMode) : null;
       smokeOnly.style.display = isSmoke ? '' : 'none';
       shaderOnly.style.display = isSh ? '' : 'none';
       // Presets — only for modes with colors (smoke / shader ones)
       if (presetsWrap) presetsWrap.style.display = (isSmoke || isSh) ? '' : 'none';
       bgSel.value = bgMode;
+      // The delete button exists only for a custom (user-added) background
+      if (delBtn) delBtn.style.display = isCustom ? '' : 'none';
+      // Custom background controls: video — Speed + Blur; image — Blur only;
+      // html — none of them (empty settings panel, as requested).
+      const showSpeed = isCustom && entry && entry.kind === 'video';
+      const showBlur = isCustom && entry && (entry.kind === 'video' || entry.kind === 'image');
+      if (speedRow) speedRow.style.display = (isCustom && !showSpeed) ? 'none' : '';
+      speedSlider.style.display = (isCustom && !showSpeed) ? 'none' : '';
+      if (blurRow) blurRow.style.display = showBlur ? '' : 'none';
+      if (blurSlider) blurSlider.style.display = showBlur ? '' : 'none';
+      if (isCustom) {
+        if (showSpeed) {
+          const sp = (entry.speed && entry.speed > 0) ? entry.speed : 1;
+          speedSlider.value = Math.round(sp * 100);
+          speedVal.textContent = sp.toFixed(2) + '×';
+        }
+        if (showBlur && blurSlider) {
+          blurSlider.value = entry.blur || 0;
+          blurVal2.textContent = (entry.blur || 0) + 'px';
+        }
+        return;
+      }
       // Per-mode speed: smoke stores its multiplier as smokeSpeed (0.25x step),
       // shader ones — bgSettings[mode].speed (0..2 time multiplier)
       const st = bgSetting(bgMode);
@@ -1853,9 +1992,139 @@ function createWindow(type = 'clock', isLoad = false) {
         presetsEl.appendChild(d);
       });
     }
+    /* Options of the select: built-in modes + custom ones + "+ Add background…" */
+    function rebuildCustomOptions() {
+      Array.from(bgSel.querySelectorAll('option[data-custom]')).forEach(o => o.remove());
+      const addOpt = bgSel.querySelector('option[data-add]');
+      customBgs.forEach(b => {
+        const o = document.createElement('option');
+        o.value = 'custom:' + b.name;
+        o.textContent = b.name;
+        o.setAttribute('data-custom', '1');
+        bgSel.insertBefore(o, addOpt);
+      });
+    }
+    /* ADD FLOW: file dialog → name modal → copy into <config>/backgrounds/<Name>/ */
+    async function addCustomBgFlow() {
+      let picked = null;
+      try { picked = await tauriInvoke('pick_background_file', {}); } catch (e) { showToast('Dialog error: ' + e, 'err'); }
+      if (!picked || !picked.path) { refreshBgUI(); return; }
+      const name = await askBgName(picked.name || 'New background');
+      if (!name) { refreshBgUI(); return; }
+      try {
+        showToast('Copying the file…');
+        const added = await tauriInvoke('add_custom_background', { name: name, srcPath: picked.path });
+        const kind = added.kind || (isVideoExt(added.file) ? 'video' : (isImageExt(added.file) ? 'image' : 'html'));
+        customBgs = customBgs.filter(b => b.name !== added.name);
+        customBgs.push({ name: added.name, file: added.file, kind: kind, speed: 1.0, blur: 0 });
+        rebuildCustomOptions();
+        setBgMode('custom:' + added.name);
+        refreshBgUI(); saveState();
+        showToast('Background added: ' + added.name);
+      } catch (e) {
+        showToast('Failed to add background: ' + e, 'err');
+        refreshBgUI();
+      }
+    }
+    /* Small name-input modal INSIDE this window: window.prompt is not
+       supported by WebView2, and a body-level overlay would not receive
+       clicks in wallpaper mode (only windows are interactive rects). */
+    function askBgName(defaultName) {
+      return new Promise(resolve => {
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'position:absolute;inset:0;z-index:50;background:rgba(8,10,14,0.85);display:flex;align-items:center;justify-content:center;border-radius:inherit;';
+        const box = document.createElement('div');
+        box.style.cssText = 'background:#101418;border:1px solid #2a6fd1;border-radius:10px;padding:14px 16px;width:86%;max-width:320px;font:12px/1.5 Consolas,monospace;color:#cfe6ff;box-shadow:0 20px 60px rgba(0,0,0,.6);';
+        const ttl = document.createElement('div');
+        ttl.textContent = 'Background name';
+        ttl.style.cssText = 'margin-bottom:10px;font-weight:bold;color:#cfe6ff;';
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.value = defaultName;
+        inp.style.cssText = 'width:100%;box-sizing:border-box;background:#0a0e12;border:1px solid #2a3a4a;color:#cfe6ff;border-radius:6px;padding:7px 9px;font:12px Consolas,monospace;outline:none;';
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:8px;margin-top:12px;justify-content:flex-end;';
+        const ok = document.createElement('button'); ok.textContent = 'Save';
+        const cancel = document.createElement('button'); cancel.textContent = 'Cancel';
+        [ok, cancel].forEach(b => { b.style.cssText = 'background:#16202a;border:1px solid #2a6fd1;color:#cfe6ff;border-radius:6px;padding:5px 14px;font:12px Consolas,monospace;cursor:pointer;'; });
+        let done = false;
+        const finish = v => { if (done) return; done = true; wrap.remove(); resolve(v); };
+        ok.addEventListener('click', () => {
+          const v = inp.value.trim();
+          if (!v) { inp.style.borderColor = '#d14a4a'; inp.focus(); return; }
+          finish(v);
+        });
+        cancel.addEventListener('click', () => finish(null));
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') finish(null); });
+        row.appendChild(cancel); row.appendChild(ok);
+        box.appendChild(ttl); box.appendChild(inp); box.appendChild(row);
+        wrap.appendChild(box);
+        el.appendChild(wrap);
+        setTimeout(() => { inp.focus(); inp.select(); }, 30);
+      });
+    }
+    /* Small confirm modal INSIDE this window (window.confirm is not
+       supported by WebView2). Resolves true when "Delete" was pressed. */
+    function askConfirm(message) {
+      return new Promise(resolve => {
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'position:absolute;inset:0;z-index:50;background:rgba(8,10,14,0.85);display:flex;align-items:center;justify-content:center;border-radius:inherit;';
+        const box = document.createElement('div');
+        box.style.cssText = 'background:#101418;border:1px solid #d14a4a;border-radius:10px;padding:14px 16px;width:86%;max-width:320px;font:12px/1.5 Consolas,monospace;color:#cfe6ff;box-shadow:0 20px 60px rgba(0,0,0,.6);';
+        const ttl = document.createElement('div');
+        ttl.textContent = 'Delete background';
+        ttl.style.cssText = 'margin-bottom:10px;font-weight:bold;color:#ffb4b4;';
+        const msg = document.createElement('div');
+        msg.textContent = message;
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:8px;margin-top:12px;justify-content:flex-end;';
+        const no = document.createElement('button'); no.textContent = 'Cancel';
+        const yes = document.createElement('button'); yes.textContent = 'Delete';
+        [no, yes].forEach(b => { b.style.cssText = 'background:#16202a;border:1px solid #2a6fd1;color:#cfe6ff;border-radius:6px;padding:5px 14px;font:12px Consolas,monospace;cursor:pointer;'; });
+        yes.style.borderColor = '#d14a4a';
+        let done = false;
+        const onKey = e => { if (e.key === 'Escape') finish(false); };
+        const finish = v => { if (done) return; done = true; wrap.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+        document.addEventListener('keydown', onKey);
+        yes.addEventListener('click', () => finish(true));
+        no.addEventListener('click', () => finish(false));
+        row.appendChild(no); row.appendChild(yes);
+        box.appendChild(ttl); box.appendChild(msg); box.appendChild(row);
+        wrap.appendChild(box);
+        el.appendChild(wrap);
+        setTimeout(() => yes.focus(), 30);
+      });
+    }
+
+    rebuildCustomOptions();
     refreshBgUI();
 
-    bgSel.addEventListener('change', () => { setBgMode(bgSel.value); refreshBgUI(); saveState(); });
+    bgSel.addEventListener('change', () => {
+      const v = bgSel.value;
+      if (v === '__add__') { addCustomBgFlow(); return; }
+      setBgMode(v); refreshBgUI(); saveState();
+    });
+    /* DELETE: only for custom backgrounds (the button is hidden for the
+       built-in ones). Removes the copied folder from disk via the backend,
+       drops the entry from the list and falls back to smoke if it was
+       the active background. */
+    delBtn.addEventListener('click', async () => {
+      const entry = isCustomMode(bgMode) ? customBgEntry(bgMode) : null;
+      if (!entry) return;
+      const yes = await askConfirm('Delete background "' + entry.name + '"? Its copied file will be removed from disk.');
+      if (!yes) return;
+      try {
+        await tauriInvoke('delete_custom_background', { name: entry.name });
+        customBgs = customBgs.filter(b => b.name !== entry.name);
+        showToast('Background deleted: ' + entry.name);
+        if (bgMode === 'custom:' + entry.name) setBgMode('smoke');
+        rebuildCustomOptions();
+        refreshBgUI();
+        saveState();
+      } catch (e) {
+        showToast('Failed to delete background: ' + e, 'err');
+      }
+    });
     smokeSwatches.forEach(sw => {
       sw.addEventListener('click', () => {
         // Smoke palette (Dark/Mid/Bright/White) — as before
@@ -1873,6 +2142,12 @@ function createWindow(type = 'clock', isLoad = false) {
 
     speedSlider.addEventListener('input', () => {
       const v = parseInt(speedSlider.value, 10) / 100;
+      if (isCustomMode(bgMode)) {
+        const entry = customBgEntry(bgMode);
+        if (entry && entry.kind === 'video') { entry.speed = v; applyCustomBgMedia(); saveState(); }
+        speedVal.textContent = v.toFixed(2) + '×';
+        return;
+      }
       if (isShaderMode(bgMode)) {
         // Shader background speed — time multiplier 0..2, per-mode
         bgSetting(bgMode).speed = v;
@@ -1882,6 +2157,14 @@ function createWindow(type = 'clock', isLoad = false) {
       }
       speedVal.textContent = v.toFixed(2) + '×';
       saveState();
+    });
+    if (blurSlider) blurSlider.addEventListener('input', () => {
+      const px = parseInt(blurSlider.value, 10) || 0;
+      if (blurVal2) blurVal2.textContent = px + 'px';
+      if (isCustomMode(bgMode)) {
+        const entry = customBgEntry(bgMode);
+        if (entry) { entry.blur = px; applyCustomBgMedia(); saveState(); }
+      }
     });
   }
 
@@ -1930,7 +2213,17 @@ function updateManualModeClass() { document.body.classList.toggle('manual-mode',
 let ctxOpen = false;
 function showCtxMenu(x, y) { ctxMenu.classList.add('show'); ctxOpen = true; const mw = 210, mh = 260; let px = x, py = y; if (px + mw > innerWidth) px = innerWidth - mw - 8; if (py + mh > innerHeight) py = innerHeight - mh - 8; ctxMenu.style.left = px + 'px'; ctxMenu.style.top = py + 'px'; }
 function hideCtxMenu() { ctxMenu.classList.remove('show'); ctxOpen = false; }
-[canvas, smokeCanvas, shaderCanvas].forEach(cv => { cv.addEventListener('contextmenu', e => { e.preventDefault(); hideCtxMenu(); if (!interactive) return; requestAnimationFrame(() => showCtxMenu(e.clientX, e.clientY)); }); });
+/* ПКМ по фону открывает меню добавления окон. Обработчик висит на document,
+   а не только на canvas: у пользовательского фона (видео/html) канвасы
+   display:none и событий не получают — меню там никогда не открывалось.
+   Меню открываем только когда клик НЕ по окну приложения или контролу. */
+document.addEventListener('contextmenu', e => {
+  const t = e.target;
+  if (t && t.closest && t.closest('input, textarea, select, button, .win, #ctxMenu')) return;
+  e.preventDefault(); hideCtxMenu();
+  if (!interactive) return;
+  requestAnimationFrame(() => showCtxMenu(e.clientX, e.clientY));
+});
 ctxMenu.querySelectorAll('.ctx-item').forEach(btn => { btn.addEventListener('click', e => { e.stopPropagation(); hideCtxMenu(); createWindow(btn.dataset.type); }); });
 document.addEventListener('mousedown', e => { if (ctxOpen && !ctxMenu.contains(e.target)) hideCtxMenu(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') hideCtxMenu(); });

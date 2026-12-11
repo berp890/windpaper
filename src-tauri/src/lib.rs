@@ -78,6 +78,138 @@ fn save_settings(app: AppHandle, state: serde_json::Value) -> Result<(), String>
     Ok(())
 }
 
+// ===== Custom backgrounds (files: video / webp-gif / html) =====
+// Files are stored in <config>/backgrounds/<Name>/ — a COPY, not a link:
+// if the original file is deleted, the background keeps working.
+// On Windows: C:\Users\<user>\AppData\Roaming\com.windppaper.app\backgrounds\
+
+#[derive(serde::Serialize)]
+struct PickedFile {
+    path: String,
+    name: String,
+}
+
+#[derive(serde::Serialize)]
+struct AddedBg {
+    name: String,
+    file: String,
+    kind: String,
+}
+
+/// Native file open dialog (explorer) with an extension filter.
+#[tauri::command]
+async fn pick_background_file() -> Option<PickedFile> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Choose a background file")
+        .add_filter(
+            "Backgrounds (video / webp / gif / html)",
+            &["mp4", "webm", "mov", "m4v", "mkv", "webp", "gif", "png", "jpg", "jpeg", "html", "htm"],
+        )
+        .pick_file()
+        .await
+        .map(|f| {
+            let p = f.path().to_path_buf();
+            PickedFile {
+                path: p.to_string_lossy().to_string(),
+                name: p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "New background".into()),
+            }
+        })
+}
+
+/// Root folder with custom background files (created on demand).
+#[tauri::command]
+fn custom_bg_root(app: AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?
+        .join("backgrounds");
+    let _ = std::fs::create_dir_all(&dir);
+    Ok(dir.to_string_lossy().to_string())
+}
+
+/// Windows-illegal folder characters + trailing dots/spaces quirk
+fn sanitize_bg_name(name: &str) -> String {
+    let clean: String = name
+        .trim()
+        .chars()
+        .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    clean.trim_end_matches(['.', ' ']).trim().to_string()
+}
+
+/// Copy the picked file into <config>/backgrounds/<Name>/ and return its
+/// metadata. Name is sanitized for Windows folder names; an existing folder
+/// with the same name is overwritten (re-adding the same name = replace).
+#[tauri::command]
+fn add_custom_background(app: AppHandle, name: String, src_path: String) -> Result<AddedBg, String> {
+    let clean = sanitize_bg_name(&name);
+    if clean.is_empty() {
+        return Err("Name is empty".into());
+    }
+    let src = std::path::PathBuf::from(&src_path);
+    if !src.is_file() {
+        return Err(format!("Source file not found: {}", src_path));
+    }
+    let file_name = match src.file_name() {
+        Some(f) => f.to_os_string(),
+        None => return Err("Source path has no file name".into()),
+    };
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?
+        .join("backgrounds")
+        .join(&clean);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir failed: {}", e))?;
+    std::fs::copy(&src, dir.join(&file_name)).map_err(|e| format!("copy failed: {}", e))?;
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let kind = match ext.as_str() {
+        "mp4" | "webm" | "mov" | "m4v" | "mkv" => "video",
+        "webp" | "gif" | "png" | "jpg" | "jpeg" => "image",
+        _ => "html",
+    };
+    Ok(AddedBg {
+        name: clean,
+        file: file_name.to_string_lossy().to_string(),
+        kind: kind.into(),
+    })
+}
+
+/// Delete a custom background: removes the whole <config>/backgrounds/<Name>/
+/// folder together with the copied file. Built-in backgrounds exist only in
+/// the JS state and never reach this command (the UI hides the button for
+/// them). Idempotent: a missing folder is not an error.
+#[tauri::command]
+fn delete_custom_background(app: AppHandle, name: String) -> Result<(), String> {
+    let clean = sanitize_bg_name(&name);
+    if clean.is_empty() {
+        return Err("Name is empty".into());
+    }
+    let root = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?
+        .join("backgrounds");
+    let dir = root.join(&clean);
+    // Sanitization already strips path separators; this is a second guard
+    // so the joined path can never escape the backgrounds root.
+    if !dir.starts_with(&root) {
+        return Err("Invalid background name".into());
+    }
+    if dir.is_dir() {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("delete failed: {}", e))?;
+    }
+    Ok(())
+}
+
 // ===== Терминал =====
 struct TerminalState {
     stdin: Option<tokio::process::ChildStdin>,
@@ -2814,6 +2946,10 @@ pub fn run() {
             set_autostart,
             is_autostart_enabled,
             set_interactive_rects,
+            pick_background_file,
+            add_custom_background,
+            delete_custom_background,
+            custom_bg_root,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
