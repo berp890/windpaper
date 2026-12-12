@@ -709,6 +709,26 @@ fn get_processes() -> serde_json::Value {
     serde_json::json!({ "processes": procs })
 }
 
+// ===== Bluetooth-устройства и уровень заряда =====
+// Список подключённых Bluetooth-устройств и заряд читаются напрямую через
+// SetupAPI: Windows хранит уровень, полученный по HFP / GATT Battery Service,
+// в PnP-свойстве PKEY_Bluetooth_Battery — это то же значение, что показывает
+// «Параметры → Bluetooth». PowerShell не используется (на некоторых системах
+// его PnP/WinRT-командлеты сломаны и молча возвращают пусто).
+#[cfg(windows)]
+#[tauri::command]
+async fn get_bluetooth_devices() -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(bluetooth::list_devices)
+        .await
+        .map_err(|e| format!("bluetooth task failed: {e}"))?
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+async fn get_bluetooth_devices() -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!([]))
+}
+
 // ===== Список мониторов (для выбора в настройках) =====
 #[tauri::command]
 fn list_monitors(app: AppHandle) -> Vec<serde_json::Value> {
@@ -768,6 +788,11 @@ fn list_monitors(app: AppHandle) -> Vec<serde_json::Value> {
 // молчаливыми ретраями встраивания раз в 2 секунды.
 // Перезапуск explorer: WS_CHILD умирает вместе с WorkerW — приложение
 // остается в трее, пересоздает главное окно и встраивает его заново.
+
+#[cfg(windows)]
+pub mod bluetooth;
+#[cfg(windows)]
+mod hid_battery;
 
 #[cfg(windows)]
 mod win {
@@ -2940,6 +2965,7 @@ pub fn run() {
             get_cwd,
             get_system_info,
             get_processes,
+            get_bluetooth_devices,
             list_monitors,
             set_as_wallpaper,
             unset_wallpaper,

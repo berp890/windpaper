@@ -156,6 +156,26 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
   #ctxMenu.show { display: flex; }
   .ctx-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 7px; color: #c0c0c0; font-size: 12px; cursor: pointer; background: none; border: none; width: 100%; text-align: left; font-family: inherit; }
   .ctx-item:hover { background: #252525; color: #fff; }
+
+  /* === Bluetooth Battery виджет === */
+  .bt-body { gap:3px !important; padding:8px 10px 7px !important; justify-content:flex-start !important; align-items:stretch !important; overflow:hidden !important; }
+  .bt-row { display:flex; gap:8px; align-items:center; font-size:11px; color:#b0b0b0; margin-bottom:1px; flex:none; }
+  .bt-label { flex-shrink:0; color:#888; }
+  .bt-select { flex:1; min-width:0; background:var(--win-accent-dim,#0d0d0d); color:#ddd; border:1px solid var(--win-accent-line,#333); border-radius:6px; padding:4px 8px; font-family:inherit; font-size:11px; }
+  .bt-big { font-size:42px; line-height:1.02; font-weight:700; color:#e8e8e8; text-align:left; margin:0; letter-spacing:-1px; flex:none; }
+  .bt-status { font-size:11px; text-align:left; height:14px; color:#d0d0d0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:none; }
+  .bt-bar-wrap { height:7px; background:#1a1a1a; border-radius:4px; overflow:hidden; border:1px solid #262626; margin:3px 0 1px; flex:none; }
+  .bt-bar { height:100%; width:0%; background:linear-gradient(90deg,#57c247,#7ee06a); transition:width 0.4s; }
+  .bt-source { font-size:10px; color:#888; text-align:left; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bt-meta { display:flex; align-items:baseline; gap:8px; flex:none; }
+  .bt-rate { font-size:10px; color:#777; white-space:nowrap; flex:none; }
+  .bt-chart-title { font-size:10px; color:#8a8a8a; text-align:left; margin-top:3px; flex:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bt-chart-wrap { position:relative; width:100%; flex:1 1 auto; min-height:44px; }
+  .bt-chart { display:block; width:100%; height:100%; cursor:crosshair; }
+  .bt-axis { display:flex; justify-content:space-between; font-size:9px; color:#6d6d6d; flex:none; }
+  .bt-tip { position:absolute; display:none; background:rgba(8,8,8,0.96); border:1px solid #3a3a3a; border-radius:5px; padding:3px 7px; font-size:10px; line-height:1.3; color:#bbb; pointer-events:none; white-space:nowrap; z-index:3; transform:translate(-50%,-100%); box-shadow:0 4px 12px rgba(0,0,0,0.6); }
+  .bt-tip-t { color:#8a8a8a; }
+  .bt-tip-v { color:#8ee06a; font-weight:600; font-size:11px; }
 </style>
 </head>
 <body class="">
@@ -179,6 +199,7 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
   <button class="ctx-item" data-type="terminal"><span class="ico">▶</span> Terminal · Auto</button>
   <button class="ctx-item" data-type="settings"><span class="ico">⚙</span> Settings</button>
   <button class="ctx-item" data-type="background"><span class="ico">🌊</span> Background</button>
+  <button class="ctx-item" data-type="bt-battery"><span class="ico">🔋</span> Bluetooth Battery</button>
 </div>
 
 <script>
@@ -1203,7 +1224,7 @@ function saveState() {
       bgSettings: bgSettings,
       customBgs: customBgs,
       presets: PRESETS,
-      windows: openWindows.map(w => ({ type: w.type, x: w.x, y: w.y, w: w.w, h: w.h }))
+      windows: openWindows.map(w => ({ type: w.type, x: w.x, y: w.y, w: w.w, h: w.h, ...(w.type === 'bt-battery' ? { deviceId: w.deviceId, deviceName: w.deviceName } : {}) }))
     };
     try {
       await tauriInvoke('save_settings', { state });
@@ -1267,14 +1288,16 @@ async function loadState() {
 
     if (state.windows && state.windows.length > 0) {
       state.windows.forEach(w => {
-        const winObj = createWindow(w.type, true);
-        if (winObj) {
-          winObj.x = w.x; winObj.y = w.y; winObj.w = w.w; winObj.h = w.h;
-          winObj.el.style.left = w.x + 'px'; winObj.el.style.top = w.y + 'px';
-          winObj.el.style.width = w.w + 'px'; winObj.el.style.height = w.h + 'px';
-          fitFont(winObj, w.w, w.h);
-        }
-      });
+		const winObj = createWindow(w.type, true, w);
+		if (winObj) {
+			winObj.x = w.x; winObj.y = w.y; winObj.w = w.w; winObj.h = w.h;
+			winObj.el.style.left = w.x + 'px';
+			winObj.el.style.top = w.y + 'px';
+			winObj.el.style.width = w.w + 'px';
+			winObj.el.style.height = w.h + 'px';
+			fitFont(winObj, w.w, w.h);
+			}	
+		});
     }
     // Window color is applied after all windows are restored
     applyWinStyle();
@@ -1395,7 +1418,79 @@ async function getDiskInfo() { try { if (navigator.storage && navigator.storage.
 function getGpuInfo() { try { const gl2 = gl || smokeCanvas.getContext('webgl'); if (!gl2) return { name: 'unknown', available: false }; const dbg = gl2.getExtension('WEBGL_debug_renderer_info'); let renderer = 'unknown'; if (dbg) renderer = gl2.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || gl2.getParameter(gl2.RENDERER); else renderer = gl2.getParameter(gl2.RENDERER) || 'unknown'; renderer = String(renderer).replace(/ANGLE \(/,'').replace(/\)$/,''); if (renderer.length > 40) renderer = renderer.slice(0, 40) + '…'; return { name: renderer, available: true }; } catch (e) { return { name: 'unknown', available: false }; } }
 function barClass(pct) { if (pct >= 85) return 'crit'; if (pct >= 60) return 'warn'; return ''; }
 
-function createWindow(type = 'clock', isLoad = false) {
+// --- Bluetooth battery history: last 12 h of readings + 12 h forecast ---
+// Samples live in localStorage (one array per device id), so the chart works
+// across app restarts even while the backend only reports the current level.
+const BT_HISTORY_KEY = 'wp-bt-history-v1';
+let btHistory = {};
+try {
+  const raw = JSON.parse(localStorage.getItem(BT_HISTORY_KEY) || '{}');
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) btHistory = raw;
+} catch (e) { btHistory = {}; }
+
+function btKey(d) { return d ? (d.InstanceId || d.Id || d.id || '') : ''; }
+function btHistoryFor(id) {
+  const a = id && Array.isArray(btHistory[id]) ? btHistory[id] : [];
+  return a.filter(s => s && typeof s.t === 'number' && typeof s.p === 'number' && s.p >= 0 && s.p <= 100)
+          .sort((x, y) => x.t - y.t);
+}
+function btSaveHistory() {
+  try { localStorage.setItem(BT_HISTORY_KEY, JSON.stringify(btHistory)); } catch (e) {}
+}
+function btRecordSample(id, pct) {
+  if (!id || pct === null || pct === undefined || !isFinite(pct)) return;
+  const now = Date.now();
+  const arr = Array.isArray(btHistory[id]) ? btHistory[id] : (btHistory[id] = []);
+  const last = arr[arr.length - 1];
+  // One sample every 5 min, plus every change of the integer level.
+  if (!last || last.p !== pct || now - last.t >= 5 * 60 * 1000) arr.push({ t: now, p: pct });
+  const cutoff = now - 36 * 3600 * 1000;
+  let drop = 0;
+  while (drop < arr.length && arr[drop].t < cutoff) drop++;
+  if (drop) arr.splice(0, drop);
+  btSaveHistory();
+}
+// Percent per hour. With too little history a device-agnostic default is
+// used, so the forecast/remaining line exists from the first launch.
+function btRateInfo(id) {
+  const now = Date.now();
+  const arr = btHistoryFor(id).filter(s => now - s.t <= 12 * 3600 * 1000);
+  if (arr.length >= 2) {
+    const spanH = (arr[arr.length - 1].t - arr[0].t) / 3600000;
+    const drop = arr[0].p - arr[arr.length - 1].p;
+    if (spanH >= 3 && drop >= 2) return { rate: Math.min(5, Math.max(0.1, drop / spanH)), measured: true };
+  }
+  return { rate: 0.5, measured: false };
+}
+function btDrainRate(id) { return btRateInfo(id).rate; }
+function btRateText(id) {
+  const info = btRateInfo(id);
+  const n = info.rate < 0.1 ? info.rate.toFixed(2) : info.rate.toFixed(1);
+  return (info.measured ? '' : '≈ ') + '−' + n.replace('.', ',') + ' %/ч';
+}
+function btRemainingText(id, pct) {
+  if (pct === null || pct === undefined || !isFinite(pct)) return null;
+  const arr = btHistoryFor(id);
+  if (arr.length >= 2) {
+    const a = arr[arr.length - 2], b = arr[arr.length - 1];
+    if (b.p > a.p && b.t - a.t <= 2 * 3600 * 1000) return 'заряжается';
+  }
+  const hours = pct / btDrainRate(id);
+  if (!isFinite(hours) || hours <= 0) return null;
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const rest = Math.round(hours % 24);
+    return 'осталось около ' + days + ' д' + (rest > 0 ? ' ' + rest + ' ч' : '');
+  }
+  if (hours >= 1) return 'осталось около ' + Math.round(hours) + ' ч';
+  return 'осталось меньше часа';
+}
+function btSourceLabel(id) {
+  if (!id) return '';
+  return id.indexOf('bt:') === 0 ? 'Bluetooth' : (id.indexOf('hid:') === 0 ? 'USB / 2.4 ГГц' : '');
+}
+
+function createWindow(type = 'clock', isLoad = false, srcWin = null) {
   const id = 'win-' + (++windowSeq);
   const el = document.createElement('div'); el.className = 'win'; el.dataset.id = id; el.style.setProperty('--win-blur', windowBlur + 'px'); applyWinStyleTo(el);
   
@@ -1413,10 +1508,296 @@ function createWindow(type = 'clock', isLoad = false) {
   }
   else if (type === 'settings') { el.innerHTML = `<div class="win-bar"><span class="win-title">settings · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Window blur</span><span class="blur-val" style="color:var(--win-accent,#8fd6ff)">20px</span></div><input type="range" class="slider-generic set-blur" min="0" max="40" value="20"><div class="set-sep"></div><div class="set-row"><span>Window color</span><div class="cp-swatch set-wincolor"></div></div><div class="set-row" style="margin-top:6px"><span>Color visibility</span><span class="blur-val wintint-val" style="color:var(--win-accent,#8fd6ff)">82%</span></div><input type="range" class="slider-generic set-wintint" min="0" max="100" value="82"><div class="set-sep"></div><div class="set-row"><span>Move / RMB</span><input type="checkbox" class="set-interactive" checked></div><div class="set-row"><span>Auto-layout</span><input type="checkbox" class="set-autolayout" checked></div><div class="set-sep"></div><div class="set-row"><span>Autostart</span><input type="checkbox" class="set-autostart"></div><div class="set-row"><span>Monitor</span><select class="set-monitor"><option value="0">Default</option></select></div><div class="set-sep"></div><div class="set-row"><span>Wallpaper quality</span><select class="set-wallquality"><option value="eco">Eco · 30 FPS · 0.5×</option><option value="normal">Normal · 30 FPS · 0.75×</option><option value="high">High · 60 FPS · 1×</option></select></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:6px"><span>Window mode</span><div style="display:flex;gap:6px"><button class="set-wallpaper-btn" style="flex:1">Set as wallpaper</button><button class="set-normal-btn" style="flex:1">Normal mode</button></div></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
   else if (type === 'background') { el.innerHTML = `<div class="win-bar"><span class="win-title">background · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Mode</span><select class="bg-mode-select"><option value="smoke">Smoke waves</option><option value="R">Random</option><option value="C">Cube</option><option value="B">Bounce</option><option value="clouds">Clouds</option><option value="aurora">Aurora</option><option value="nebula">Nebula</option><option value="flows">Light flows</option><option value="ink">Ink</option><option value="sky">Sky</option><option value="__add__" data-add="1">+ Add background…</option></select><button class="bg-del-btn" title="Delete this background" style="display:none">✕</button></div><div class="set-sep"></div><div class="bg-smoke-only"><div class="cp-swatch-row"><span>Dark</span><div class="cp-swatch" data-key="dark"></div></div><div class="cp-swatch-row"><span>Mid</span><div class="cp-swatch" data-key="mid"></div></div><div class="cp-swatch-row"><span>Bright</span><div class="cp-swatch" data-key="bright"></div></div><div class="cp-swatch-row"><span>White</span><div class="cp-swatch" data-key="white"></div></div></div><div class="bg-shader-only"><div class="bg-shader-colors"></div></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:5px"><span>Presets</span><div class="bg-presets bg-mode-presets"></div></div><div class="bg-speed-row bg-speed-label"><span>Speed</span><span class="val bg-speed-val">1.20×</span></div><input type="range" class="slider-generic bg-speed" min="0" max="200" value="120"><div class="bg-custom-blur bg-speed-label"><span>Blur</span><span class="val bg-blur-val">0px</span></div><input type="range" class="slider-generic bg-blur" min="0" max="40" value="0"></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
+  else if (type === 'bt-battery') { el.innerHTML = `<div class="win-bar"><span class="win-title">bt battery · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body bt-body"><div class="bt-row"><span class="bt-label">Устройство</span><select class="bt-select"></select></div><div class="bt-big" id="bt-big-${id}">-- %</div><div class="bt-status" id="bt-status-${id}">загрузка...</div><div class="bt-bar-wrap"><div class="bt-bar" id="bt-bar-${id}" style="width:0%"></div></div><div class="bt-meta"><span class="bt-source" id="bt-source-${id}"></span><span class="bt-rate" id="bt-rate-${id}"></span></div><div class="bt-chart-title">Последние 12 часов и следующие 12 (прогноз)</div><div class="bt-chart-wrap" id="bt-chart-wrap-${id}"><canvas class="bt-chart" id="bt-chart-${id}"></canvas><div class="bt-tip" id="bt-tip-${id}"></div></div><div class="bt-axis"><span>12 ч назад</span><span>Сейчас</span><span>через 12 ч</span></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
+
+  const winObj = { el, x: 0, y: 0, w: 300, h: 160, tick: null, type };
+  if (type === 'bt-battery' && !isLoad) { winObj.w = 340; winObj.h = 310; }
+  openWindows.push(winObj);
+
+  if (type === 'bt-battery') {
+    const big = el.querySelector('#bt-big-' + id);
+    const status = el.querySelector('#bt-status-' + id);
+    const bar = el.querySelector('#bt-bar-' + id);
+    const source = el.querySelector('#bt-source-' + id);
+    const rateEl = el.querySelector('#bt-rate-' + id);
+    const select = el.querySelector('.bt-select');
+    const canvas = el.querySelector('#bt-chart-' + id);
+    const tip = el.querySelector('#bt-tip-' + id);
+    let devices = [];
+    let firstLoad = true;
+    let selectSig = '';
+    let hoverOff = null;
+    winObj.btPct = null;
+    const RANGE_MS = 12 * 3600 * 1000;
+    const padL = 2, padR = 2, padT = 5, padB = 4;
+
+    if (srcWin && srcWin.deviceId) { winObj.deviceId = srcWin.deviceId; winObj.deviceName = srcWin.deviceName || null; }
+
+    function offFromX(x, w) { return ((x - padL) / Math.max(1, w - padL - padR)) * 24 - 12; }
+    function xFromOff(off, w) { return padL + ((off + 12) / 24) * Math.max(1, w - padL - padR); }
+    function yFromPct(p, h) { return padT + (1 - Math.max(0, Math.min(100, p)) / 100) * Math.max(1, h - padT - padB); }
+    function valueAt(pts, t) {
+      if (!pts || !pts.length) return null;
+      if (t <= pts[0].t) return pts[0].p;
+      for (let i = 1; i < pts.length; i++) {
+        if (t <= pts[i].t) {
+          const a = pts[i - 1], b = pts[i];
+          const k = b.t === a.t ? 1 : (t - a.t) / (b.t - a.t);
+          return a.p + (b.p - a.p) * k;
+        }
+      }
+      return pts[pts.length - 1].p;
+    }
+    // Actual readings, one point per clock hour (the latest sample in that
+    // hour), and a linear 12 h forecast from the measured drain. No invented
+    // line before the first stored reading — the history fills up over time.
+    function buildSeries(pct) {
+      const now = Date.now();
+      const start = now - RANGE_MS;
+      const raw = btHistoryFor(winObj.deviceId).filter(s => s.t >= start - 600000 && s.t <= now + 60000);
+      const byHour = new Map();
+      raw.forEach(s => {
+        const h = Math.floor(s.t / 3600000);
+        const cur = byHour.get(h);
+        if (!cur || s.t >= cur.t) byHour.set(h, s);
+      });
+      const actual = Array.from(byHour.values())
+        .sort((a, b) => a.t - b.t)
+        .filter(s => s.t <= now)
+        .map(s => ({ t: s.t, p: s.p }));
+      if (pct !== null) {
+        const last = actual[actual.length - 1];
+        if (!last || last.t < now) actual.push({ t: now, p: pct });
+        else actual[actual.length - 1] = { t: now, p: pct };
+      }
+      const forecast = [];
+      if (pct !== null) {
+        const rate = btDrainRate(winObj.deviceId);
+        for (let i = 0; i <= 12; i++) {
+          forecast.push({ t: now + i * 3600000, p: Math.max(0, Math.min(100, pct - rate * i)) });
+        }
+      }
+      return { actual, forecast, now, pct, hourCount: byHour.size };
+    }
+    function drawChart() {
+      const series = buildSeries(winObj.btPct);
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      if (!w || !h) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+      if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      // dotted grid + "now" line
+      ctx.save();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+      ctx.setLineDash([2, 3]);
+      [25, 50, 75].forEach(p => {
+        const y = yFromPct(p, h);
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+      });
+      ctx.strokeStyle = 'rgba(255,255,255,0.17)';
+      const nowX = xFromOff(0, w);
+      ctx.beginPath(); ctx.moveTo(nowX, 3); ctx.lineTo(nowX, h - 2); ctx.stroke();
+      ctx.restore();
+
+      if (!series.actual.length && !series.forecast.length) {
+        ctx.fillStyle = '#5e5e5e';
+        ctx.font = '10px "JetBrains Mono", Consolas, monospace';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('нет данных', w / 2, h / 2);
+        tip.style.display = 'none';
+        return;
+      }
+
+      const drawLine = (pts, dashed) => {
+        if (pts.length < 2) return;
+        ctx.save();
+        ctx.beginPath();
+        pts.forEach((s, i) => {
+          const x = xFromOff((s.t - series.now) / 3600000, w);
+          const y = yFromPct(s.p, h);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.lineWidth = 1.8;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#63d84e';
+        if (dashed) ctx.setLineDash([5, 4]);
+        ctx.stroke();
+        ctx.restore();
+      };
+      drawLine(series.actual, false);
+      drawLine(series.forecast, true);
+
+      if (series.pct !== null) {
+        const cx = xFromOff(0, w), cy = yFromPct(series.pct, h);
+        ctx.beginPath(); ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+        ctx.fillStyle = '#63d84e'; ctx.fill();
+        ctx.strokeStyle = '#101010'; ctx.lineWidth = 1; ctx.stroke();
+      }
+      if (series.hourCount < 2 && series.pct !== null) {
+        ctx.fillStyle = '#555';
+        ctx.font = '9px "JetBrains Mono", Consolas, monospace';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+        ctx.fillText('история копится…', padL + 2, h - 2);
+      }
+
+      if (hoverOff === null) { tip.style.display = 'none'; return; }
+      const off = hoverOff;
+      const hx = xFromOff(off, w);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.30)';
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath(); ctx.moveTo(hx, 3); ctx.lineTo(hx, h - 2); ctx.stroke();
+      ctx.restore();
+
+      const pts = off <= 0 ? series.actual : series.forecast;
+      const t = series.now + off * 3600000;
+      let val = valueAt(pts, t);
+      // Do not claim a past level before the first stored reading.
+      if (off <= 0 && pts.length && t < pts[0].t - 1800000) val = null;
+      const rel = off === 0 ? 'сейчас' : (off < 0 ? '−' : '+') + Math.abs(off) + ' ч';
+      tip.style.left = Math.max(34, Math.min(w - 34, hx)) + 'px';
+      tip.style.display = 'block';
+      if (val === null) {
+        tip.innerHTML = '<div class="bt-tip-t">' + rel + '</div><div class="bt-tip-v" style="color:#777;font-weight:400">нет данных</div>';
+        tip.style.top = '8px';
+        tip.style.transform = 'translate(-50%, 0)';
+        return;
+      }
+      const hy = yFromPct(val, h);
+      ctx.beginPath(); ctx.arc(hx, hy, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = off <= 0 ? '#63d84e' : '#9af07f'; ctx.fill();
+      ctx.strokeStyle = '#101010'; ctx.lineWidth = 1; ctx.stroke();
+
+      tip.innerHTML = '<div class="bt-tip-t">' + rel + '</div><div class="bt-tip-v">' + Math.round(val) + ' %</div>';
+      if (hy < 38) { tip.style.top = (hy + 10) + 'px'; tip.style.transform = 'translate(-50%, 0)'; }
+      else { tip.style.top = (hy - 8) + 'px'; tip.style.transform = 'translate(-50%, -100%)'; }
+    }
+    canvas.addEventListener('mousemove', e => {
+      const r = canvas.getBoundingClientRect();
+      hoverOff = Math.max(-12, Math.min(12, Math.round(offFromX(e.clientX - r.left, r.width))));
+      drawChart();
+    });
+    canvas.addEventListener('mouseleave', () => { hoverOff = null; drawChart(); });
+
+    function renderSelect() {
+      const sig = devices.map(d => btKey(d) + '|' + (d.Name || d.name || '') + '|' + (d.Address || '')).join('~') + '|' + (winObj.deviceId || '');
+      if (sig === selectSig) return;
+      selectSig = sig;
+      const prev = select.value;
+      select.innerHTML = '';
+      const none = document.createElement('option');
+      none.value = ''; none.textContent = '— устройство не выбрано —';
+      select.appendChild(none);
+      let found = false;
+      devices.forEach(d => {
+        const o = document.createElement('option');
+        o.value = btKey(d);
+        o.textContent = (d.Name || d.name || 'без имени') + (d.Address ? ' (' + d.Address + ')' : '');
+        if (winObj.deviceId && o.value === winObj.deviceId) { o.selected = true; found = true; }
+        select.appendChild(o);
+      });
+      if (winObj.deviceId && !found) {
+        const o = document.createElement('option');
+        o.value = winObj.deviceId;
+        o.textContent = (winObj.deviceName || 'устройство') + ' (не подключено)';
+        o.selected = true;
+        select.appendChild(o);
+      }
+      if (prev && !winObj.deviceId && Array.from(select.options).some(o => o.value === prev)) select.value = prev;
+    }
+
+    function updateSelected(persist) {
+      const sel = select.value;
+      if (!sel) {
+        winObj.deviceId = null; winObj.deviceName = null; winObj.btPct = null;
+        big.textContent = '-- %';
+        bar.style.width = '0%';
+        status.textContent = 'устройство не выбрано';
+        status.style.color = '#888';
+        source.textContent = '';
+        rateEl.textContent = '';
+        drawChart();
+        if (persist) saveState();
+        return;
+      }
+      const d = devices.find(x => btKey(x) === sel);
+      winObj.deviceId = sel;
+      if (d) winObj.deviceName = d.Name || d.name || winObj.deviceName;
+      const pct = d && d.BatteryPercent !== null && d.BatteryPercent !== undefined && isFinite(Number(d.BatteryPercent))
+        ? Math.max(0, Math.min(100, Number(d.BatteryPercent))) : null;
+      winObj.btPct = pct;
+      source.textContent = btSourceLabel(winObj.deviceId);
+      rateEl.textContent = '';
+
+      if (pct !== null) {
+        big.textContent = Math.round(pct) + ' %';
+        bar.style.width = pct + '%';
+      } else {
+        big.textContent = '-- %';
+        bar.style.width = '0%';
+      }
+
+      if (!d || d.Connected === false) {
+        status.textContent = 'не подключено';
+        status.style.color = '#ff8888';
+      } else if (pct === null) {
+        status.textContent = 'уровень заряда недоступен';
+        status.style.color = '#999';
+      } else {
+        btRecordSample(winObj.deviceId, pct);
+        const rem = btRemainingText(winObj.deviceId, pct);
+        status.textContent = rem || 'подключено';
+        status.style.color = rem ? '#d6d6d6' : '#8fd6ff';
+        rateEl.textContent = btRateText(winObj.deviceId);
+      }
+      drawChart();
+      if (persist) saveState();
+    }
+
+    async function loadDevices() {
+      try {
+        const data = await tauriInvoke('get_bluetooth_devices', {});
+        devices = Array.isArray(data) ? data : [];
+        let picked = false;
+        if (firstLoad && !winObj.deviceId && devices.length) {
+          winObj.deviceId = btKey(devices[0]);
+          winObj.deviceName = devices[0].Name || devices[0].name || null;
+          picked = true;
+        }
+        firstLoad = false;
+        renderSelect();
+        updateSelected(false);
+        if (picked) saveState();
+      } catch (e) {
+        status.textContent = 'ошибка: ' + e;
+        status.style.color = '#ff8888';
+        big.textContent = '-- %';
+        bar.style.width = '0%';
+        winObj.btPct = null;
+        rateEl.textContent = '';
+        drawChart();
+      }
+    }
+
+    select.addEventListener('change', () => { updateSelected(true); });
+    const ro = new ResizeObserver(() => drawChart());
+    ro.observe(el.querySelector('#bt-chart-wrap-' + id));
+    winObj.onClose = () => { try { ro.disconnect(); } catch (e) {} };
+    drawChart();
+    loadDevices();
+    winObj.tick = setInterval(() => {
+      if (el.isConnected && !window.__wpPaused && !document.hidden) loadDevices();
+    }, 30000);
+  }
 
   windowsLayer.appendChild(el);
-  const winObj = { el, x: 0, y: 0, w: 300, h: 160, tick: null, type };
-  openWindows.push(winObj);
 
   if (type === 'clock') {
     const clockEl = el.querySelector('.ascii-clock'); const dateEl = el.querySelector('.ascii-date');

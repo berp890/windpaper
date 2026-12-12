@@ -1,6 +1,6 @@
 [package]
 name = "windppaper"
-version = "0.1.0"
+version = "1.2.0"
 description = "windppaper - animated wallpaper with desktop windows"
 authors = ["you"]
 edition = "2021"
@@ -42,6 +42,15 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Threading",
   # SECURITY_ATTRIBUTES для CreateMutexW (один экземпляр приложения)
   "Win32_Security",
+  # SetupAPI: список Bluetooth-устройств и заряд из PnP-свойства
+  # (PKEY_Bluetooth_Battery — то же значение, что показывает Windows)
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Properties",
+  # HID: стандартный Battery Strength (06:20) у USB/2.4G-мышей и клавиатур
+  "Win32_Devices_HumanInterfaceDevice",
+  "Win32_Storage_FileSystem",
+  # overlapped ReadFile с таймаутом для HID-донглов мышей
+  "Win32_System_IO",
 ] }
 # На Windows user32.dll подключается через raw FFI — отдельный crate не нужен
 
