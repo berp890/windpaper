@@ -1,0 +1,153 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>windpaper scene host</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  #wp { position: fixed; inset: 0; }
+</style>
+</head>
+<body>
+<div id="wp"></div>
+<!-- The renderer UMD is inlined by the Rust side (we_scene_host_path) so the
+     host page has no subresource requests at all. -->
+<script>/*__WEBWALLGL_JS__*/</script>
+<script>
+(() => {
+  'use strict';
+
+  // Some Workshop effects contain an invalid declaration such as
+  // `varying vec4 v_Size.xy;` (the author put a swizzle into the declaration;
+  // the matching vertex shader declares plain `varying vec4 v_Size;`).
+  // WebGL rejects the whole pass, webwallgl then skips the effect and the raw
+  // solid layer is drawn — which is exactly the white boxes in "Misty Summit".
+  // Normalize those declarations before the renderer compiles its shaders.
+  (function patchShaderSources() {
+    const fix = (src) => String(src).replace(
+      /\bvarying\s+(vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234]|float|int)\s+([A-Za-z_]\w*)\.(?:xyzw|xyz|xy|rgba|rgb|rg|stpq|st|s)\s*;/g,
+      'varying $1 $2;'
+    );
+    for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {
+      const Ctor = window[name];
+      if (!Ctor || !Ctor.prototype || Ctor.prototype.__wpShaderPatch) continue;
+      const orig = Ctor.prototype.shaderSource;
+      Ctor.prototype.shaderSource = function (shader, source) {
+        return orig.call(this, shader, fix(source));
+      };
+      Ctor.prototype.__wpShaderPatch = true;
+    }
+  })();
+
+  let inst = null;
+  let paused = false;
+  let current = null; // { pkg, project, key, options }
+  let mountSeq = 0;
+  let queue = Promise.resolve();
+  const post = (type, payload) =>
+    parent.postMessage(Object.assign({ source: 'we-scene-host', type: type }, payload || {}), '*');
+
+  // Mounts, remounts and destroys are serialized: a quality change while the
+  // scene is still mounting must not interleave two WebGL contexts.
+  function enqueue(fn) {
+    queue = queue.then(fn).catch((e) =>
+      post('error', { message: 'host: ' + ((e && (e.stack || e)) || e) }));
+    return queue;
+  }
+
+  const sameOptions = (a, b) => JSON.stringify(a || {}) === JSON.stringify(b || {});
+
+  function destroy() {
+    try { if (inst) inst.destroy(); } catch (e) {}
+    inst = null;
+    const el = document.getElementById('wp');
+    if (el) el.innerHTML = '';
+  }
+
+  async function mountScene(data) {
+    const seq = ++mountSeq;
+    destroy();
+    const api = window.WebWallGL;
+    if (!api || typeof api.mount !== 'function') throw new Error('renderer not loaded');
+    const o = data.options || {};
+    const t0 = performance.now();
+    const next = await api.mount(document.getElementById('wp'), {
+      source: api.bytesSource(data.pkg, data.project || undefined, data.key || undefined),
+      fit: 'cover',
+      volume: 0,
+      scripts: true,
+      autoQuality: true,
+      fps: o.fps || 60,
+      // 0/undefined = auto device DPR (windowed mode); a positive value is a
+      // wallpaper quality scale (0.5 / 0.75 / 1).
+      renderDpr: o.renderDpr > 0 ? o.renderDpr : undefined,
+      videoTexScale: typeof o.videoTexScale === 'number' ? o.videoTexScale : undefined,
+      quality: o.quality || undefined,
+      // project.json user overrides from the Background window settings card.
+      // The renderer applies them before the first frame (mount option) and
+      // exposes setProperties() for live edits.
+      properties: data.properties || undefined,
+      onDiagnostic: (msg, lvl) => post('diagnostic', { msg: String(msg), lvl: lvl }),
+      onReady: () => { if (seq === mountSeq) post('ready', { ms: Math.round(performance.now() - t0) }); },
+      onError: (err) => {
+        if (seq === mountSeq) post('error', { message: 'render: ' + ((err && (err.stack || err.message)) || err) });
+      },
+    });
+    if (seq !== mountSeq) { try { next.destroy(); } catch (e) {} return; }
+    inst = next;
+    if (paused) { try { inst.pause(); } catch (e) {} }
+    post('mounted', { info: inst.info || null });
+  }
+
+  window.addEventListener('pagehide', destroy);
+  window.addEventListener('error', (e) =>
+    post('error', { message: 'host: ' + (e.message || e.error) }));
+  window.addEventListener('unhandledrejection', (e) =>
+    post('error', { message: 'host: ' + (e.reason && (e.reason.stack || e.reason)) }));
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent) return;
+    const d = ev.data;
+    if (!d || d.source !== 'windpaper') return;
+
+    if (d.type === 'mount') {
+      current = {
+        pkg: d.pkg, project: d.project, key: d.key,
+        options: d.options || {},
+        properties: d.properties || null,
+      };
+      enqueue(() => mountScene(current));
+    } else if (d.type === 'props') {
+      if (!d.props || typeof d.props !== 'object') return;
+      if (current) current.properties = Object.assign({}, current.properties, d.props);
+      // Live edit: no remount, the renderer re-runs the property bindings.
+      if (inst) { try { inst.setProperties(d.props); } catch (e) {} }
+    } else if (d.type === 'quality') {
+      // The wallpaper quality changed (or the window entered/left wallpaper
+      // mode). Re-mount with the new DPR/fps/video scale: setRenderDpr()
+      // remounts internally and would reset the other patched options, so a
+      // single controlled remount with the stored package is the reliable path.
+      if (!current) return;
+      const next = d.options || {};
+      if (sameOptions(current.options, next)) return;
+      current.options = next;
+      enqueue(() => mountScene(current));
+    } else if (d.type === 'pause') {
+      paused = true;
+      try { if (inst) inst.pause(); } catch (e) {}
+    } else if (d.type === 'resume') {
+      paused = false;
+      try { if (inst) inst.resume(); } catch (e) {}
+    } else if (d.type === 'destroy') {
+      paused = false;
+      current = null;
+      mountSeq++;
+      enqueue(destroy);
+    }
+  });
+
+  post('hello', {});
+})();
+</script>
+</body>
+</html>

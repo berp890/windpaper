@@ -128,6 +128,30 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
   /* Delete button for a custom background (next to the Mode select) */
   .bg-del-btn { background: none; border: 1px solid rgba(200,60,60,0.45); color: #ff8888; font-family: inherit; font-size: 11px; cursor: pointer; padding: 2px 8px; border-radius: 6px; flex: none; }
   .bg-del-btn:hover { background: rgba(200,60,60,0.25); color: #ffaaaa; }
+  /* Wallpaper Engine scene block (folder / zip picker + preview) */
+  .we-scene-box { display: none; flex-direction: column; gap: 7px; }
+  .we-scene-name { flex: 1; text-align: right; color: var(--win-accent, #8fd6ff); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .we-pick-btn { flex: 1; background: var(--win-accent-dim, #1e1e1e); border: 1px solid var(--win-accent-line, #444); color: #ddd; border-radius: 6px; padding: 5px 4px; cursor: pointer; font-family: inherit; font-size: 11px; }
+  .we-pick-btn:hover { border-color: var(--win-accent, #2a6fd1); color: #fff; }
+  .we-preview { width: 100%; max-height: 132px; object-fit: cover; border-radius: 6px; border: 1px solid #262626; display: none; }
+  .we-hint { font-size: 9px; color: #777; line-height: 1.35; }
+  /* Wallpaper Engine scene settings (project.json → general.properties).
+     The list is condition-filtered: only controls whose `condition` is true
+     for the current values are shown, so the top level starts with the
+     author's section toggles instead of 180 sliders. */
+  .we-props { display: none; flex-direction: column; gap: 7px; max-height: 190px; overflow-y: auto; overflow-x: hidden; padding-right: 2px; scrollbar-width: thin; }
+  .we-prop { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .we-prop-bool { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
+  .we-prop-bool input[type="checkbox"] { accent-color: var(--win-accent, #2a6fd1); width: 13px; height: 13px; margin: 0; flex: none; cursor: pointer; }
+  .we-prop-name { font-size: 10px; line-height: 1.3; color: #b9c7d6; overflow: hidden; text-overflow: ellipsis; }
+  .we-prop-section > .we-prop-name { font-weight: 600; color: #d6e8ff; }
+  .we-prop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .we-prop-val { font-size: 9px; color: #7f8fa0; flex: none; }
+  .we-prop .slider-generic { margin-top: 1px; }
+  .we-prop-color { width: 100%; height: 17px; border-radius: 4px; border: 1px solid #2a3a4a; cursor: pointer; }
+  .we-prop-select, .we-prop-text { width: 100%; box-sizing: border-box; background: #0a0e12; border: 1px solid #2a3a4a; color: #cfe6ff; border-radius: 5px; padding: 3px 5px; font: 10px Consolas, monospace; outline: none; }
+  .we-prop-select:focus, .we-prop-text:focus { border-color: var(--win-accent, #2a6fd1); }
+  .we-props-empty { font-size: 9px; color: #777; line-height: 1.4; padding: 2px 0; }
   .bg-speed-label { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #b0b0b0; }
   .slider-generic { width: 100%; height: 3px; background: var(--win-accent-line, #333); border-radius: 3px; outline: none; cursor: pointer; margin-top: 4px; }
   .slider-generic::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; background: var(--win-accent, #8fd6ff); border-radius: 50%; }
@@ -184,6 +208,14 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
 <canvas id="smokeCanvas"></canvas>
 <canvas id="shaderCanvas"></canvas>
 <div id="customBg" style="position:fixed;inset:0;width:100%;height:100%;display:none;z-index:0;overflow:hidden;pointer-events:none;"></div>
+<!-- Wallpaper Engine scene layer: an isolated cross-origin iframe (asset protocol)
+     that renders scene.pkg through webwallgl. The message div is shown when a
+     scene is selected but cannot be rendered. -->
+<div id="weScene" style="position:fixed;inset:0;width:100%;height:100%;display:none;z-index:0;overflow:hidden;pointer-events:none;background:#040509;">
+  <video id="weVideo" playsinline muted loop preload="auto" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;background:#000;"></video>
+  <img id="wePreviewImg" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:2;pointer-events:none;">
+  <div id="weSceneMsg" style="position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:40px;font:13px/1.6 Consolas,monospace;color:#9db8d0;white-space:pre-wrap;"></div>
+</div>
 
 <!-- Diagnostics — shown only if something is wrong -->
 <div id="diag" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.9);color:#8fff9a;border:1px solid #2a2a2a;padding:20px 30px;font-family:Consolas,monospace;font-size:13px;z-index:9999;display:none;max-width:90%;white-space:pre-wrap;text-align:center;"></div>
@@ -338,6 +370,10 @@ const ctx = canvas.getContext('2d');
 const smokeCanvas = document.getElementById('smokeCanvas');
 const gl = smokeCanvas.getContext('webgl2') || smokeCanvas.getContext('webgl');
 let bgMode = 'smoke', showCircles = true, particleEnabled = false, particles = [], lastParticleTime = 0;
+/* While settings are loading we must not paint the default smoke scene: on
+   startup with a saved WE wallpaper that produced a visible smoke/black
+   flash before the saved mode was applied. */
+let booting = true;
 let interactive = true, autoLayout = true, windowBlur = 20;
 /* Прилипание по осям в ручном режиме — только настройка в UI, в конфиг не пишется:
    после перезапуска всегда включено */
@@ -395,6 +431,9 @@ function applyWallQuality() {
   // Quality change = different noise octave count (compile-time) → rebuild
   // of the current shader mode program. A rare event (~50ms), the loop lives on.
   try { if (isShaderMode(bgMode) && sprog) applyShaderMode(bgMode); } catch (e) {}
+  // The WE scene has its own renderer inside the host iframe: push the new
+  // fps/DPR/video-scale/particle budget without remounting the scene.
+  try { weSceneApplyQuality(); } catch (e) {}
 }
 const cx = () => canvas.width / 2; const cy = () => canvas.height / 2;
 function resize2d() { canvas.width = innerWidth; canvas.height = innerHeight; }
@@ -412,7 +451,7 @@ function updateParticles(f) { const k = f || 1; const alive = []; particles.forE
 function rotate(p) { let {x,y,z} = p; let cX = Math.cos(rotX), sX = Math.sin(rotX); let y1 = y*cX - z*sX, z1 = y*sX + z*cX; y = y1; z = z1; let cY = Math.cos(rotY), sY = Math.sin(rotY); let x1 = x*cY + z*sY, z2 = -x*sY + z*cY; return {x:x1, y, z:z2}; }
 function project(p) { const d = 500, s = d/(d+p.z); return {x: cx()+p.x*s, y: cy()+p.y*s}; }
 let last2dFrame = 0;
-function loop2d() { if (bgMode === 'smoke' || isCustomMode(bgMode)) { loop2dRunning = false; return; } loop2dRunning = true;
+function loop2d() { if (booting || weSceneActive || isWeMode(bgMode) || bgMode === 'smoke' || isCustomMode(bgMode)) { loop2dRunning = false; return; } loop2dRunning = true;
   const real = performance.now(); const minFrame = 1000 / (window.__wallFps || 60);
   // Frames between thresholds are skipped (limit comes from window.__wallFps),
   // animation speed is compensated by factor f over the real delta
@@ -428,7 +467,7 @@ const smokePalette = { dark: [2,20,50], mid: [30,107,255], bright: [143,214,255]
 let smokeSpeed = 1.20 * 0.25, smokeTime = 0, smokeLast = 0, smokeFrameLast = 0;
 function initSmoke() { if (!gl) return false; function compile(type, src) { const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh); return gl.getShaderParameter(sh, gl.COMPILE_STATUS) ? sh : null; } const vs = compile(gl.VERTEX_SHADER, VS); const fs = compile(gl.FRAGMENT_SHADER, FS); if (!vs || !fs) return false; glProgram = gl.createProgram(); gl.attachShader(glProgram, vs); gl.attachShader(glProgram, fs); gl.linkProgram(glProgram); if (!gl.getProgramParameter(glProgram, gl.LINK_STATUS)) return false; const aPosLoc = gl.getAttribLocation(glProgram, 'a_pos'); const quadBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW); uTime = gl.getUniformLocation(glProgram, 'u_time'); uRes = gl.getUniformLocation(glProgram, 'u_resolution'); uDark = gl.getUniformLocation(glProgram, 'u_dark'); uMid = gl.getUniformLocation(glProgram, 'u_mid'); uBright = gl.getUniformLocation(glProgram, 'u_bright'); uWhite = gl.getUniformLocation(glProgram, 'u_white'); window.applyGlState = function() { gl.useProgram(glProgram); gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.enableVertexAttribArray(aPosLoc); gl.vertexAttribPointer(aPosLoc, 2, gl.FLOAT, false, 0, 0); syncSmokeUniforms(); }; return true; }
 function syncSmokeUniforms() { if (!gl || !glProgram) return; gl.uniform3f(uDark, smokePalette.dark[0]/255, smokePalette.dark[1]/255, smokePalette.dark[2]/255); gl.uniform3f(uMid, smokePalette.mid[0]/255, smokePalette.mid[1]/255, smokePalette.mid[2]/255); gl.uniform3f(uBright, smokePalette.bright[0]/255, smokePalette.bright[1]/255, smokePalette.bright[2]/255); gl.uniform3f(uWhite, smokePalette.white[0]/255, smokePalette.white[1]/255, smokePalette.white[2]/255); }
-function renderSmoke() { if (!gl || !glProgram || bgMode !== 'smoke') { smokeRunning = false; return; }
+function renderSmoke() { if (booting || !gl || !glProgram || weSceneActive || bgMode !== 'smoke') { smokeRunning = false; return; }
   // Freeze when the window is hidden/covered — save CPU/GPU
   if (document.hidden || window.__wpPaused) { smokeRunning = false; smokeLast = 0; return; }
   smokeRunning = true;
@@ -563,6 +602,1044 @@ async function applyCustomBgMedia() {
     const rate = (entry.speed && entry.speed > 0) ? entry.speed : 1;
     if (Math.abs(el.playbackRate - rate) > 0.001) el.playbackRate = rate;
     if (el.paused) { const p = el.play(); if (p && p.catch) p.catch(() => {}); }
+  }
+}
+
+/* ===== WALLPAPER ENGINE SCENES (scene.pkg rendered by webwallgl) =====
+   The renderer runs in an iframe served from the asset protocol: a different
+   origin from the app page, so a wallpaper's SceneScript cannot touch the
+   app's DOM or its Tauri bridge. scene.pkg bytes go in through postMessage
+   (no HTTP server, no file:// URLs, no CORS). The iframe is sandboxed with
+   allow-scripts + allow-same-origin: the latter keeps CacheStorage/WebGL
+   working on its own origin while the parent stays cross-origin. */
+let legacyWeScene = null;   // old single-slot scene from settings, migrated to customBgs
+let weSceneActive = false;   // the iframe currently owns the wallpaper layer
+let weHostFrame = null;
+let weHostReady = false;
+let weHostLoading = null;
+let wePendingMount = false;
+let weMountToken = 0;
+let wePrevMode = 'smoke';
+let wePreviewUrl = null;
+let wePreviewSig = '';
+let wePreviewWanted = false;
+let wePendingProps = null;  // property changes made while the host iframe was still loading
+
+/* A Wallpaper Engine wallpaper is a regular custom background entry with
+   kind === 'we'. Each imported folder/zip keeps its own entry, preview and
+   extracted files in <config>/we-scenes, so several zips can coexist. */
+function isWeMode(m) {
+  if (m === 'we') return true; // legacy single-slot mode (migrated on load)
+  if (!isCustomMode(m)) return false;
+  const e = customBgEntry(m);
+  return !!(e && e.kind === 'we');
+}
+function currentWeScene() {
+  if (bgMode === 'we') return legacyWeScene;
+  if (isCustomMode(bgMode)) {
+    const e = customBgEntry(bgMode);
+    if (e && e.kind === 'we') return e;
+  }
+  return null;
+}
+
+/* WE "video" wallpapers have no scene.pkg: project.json points at a plain
+   video file. They are played natively in the same layer, without the
+   WebGL host iframe (which is only for scene.pkg renders). */
+function weSceneIsVideo(scene) {
+  scene = scene || currentWeScene();
+  return !!(scene && scene.sceneType === 'video' && scene.videoPath);
+}
+
+function releaseWeVideo() {
+  const v = document.getElementById('weVideo');
+  if (!v) return;
+  try {
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+  } catch (e) {}
+  v.style.display = 'none';
+  delete v.dataset.sig;
+}
+
+function playWeVideo() {
+  const scene = currentWeScene();
+  if (!weSceneIsVideo(scene) || window.__wpPaused) return;
+  const v = document.getElementById('weVideo');
+  if (!v) return;
+  const p = v.play();
+  if (p && p.catch) p.catch(function () {});
+}
+
+function applyWeVideo() {
+  const scene = currentWeScene();
+  if (!weSceneIsVideo(scene)) return;
+  const v = document.getElementById('weVideo');
+  if (!v) return;
+  if (weHostFrame) {
+    try { weHostFrame.contentWindow.postMessage({ source: 'windpaper', type: 'destroy' }, '*'); } catch (e) {}
+    weHostFrame.style.display = 'none';
+  }
+  const path = scene.videoPath;
+  if (v.dataset.sig !== path) {
+    v.dataset.sig = path;
+    v.src = assetUrl(path);
+    v.load();
+    v.addEventListener('error', function onErr() {
+      v.removeEventListener('error', onErr);
+      weSceneFailed('Cannot play video: ' + path);
+    });
+    // Keep the static preview on top until the first decoded frame is ready:
+    // the video element is black before that.
+    weShowPreview();
+    v.addEventListener('playing', function onPlaying() {
+      v.removeEventListener('playing', onPlaying);
+      weHidePreview();
+    });
+  }
+  v.style.display = 'block';
+  weSceneHideMessage();
+  weSceneSetStatus(scene.title || scene.name);
+  if (window.__wpPaused) v.pause();
+  else playWeVideo();
+}
+
+function asArrayBuffer(v) {
+  if (v instanceof ArrayBuffer) return v;
+  if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+  return null;
+}
+
+function weSceneShowMessage(text) {
+  const msg = document.getElementById('weSceneMsg');
+  if (msg) { msg.textContent = text; msg.style.display = 'flex'; }
+  const layer = document.getElementById('weScene');
+  if (layer && weSceneActive) layer.style.display = 'block';
+  const v = document.getElementById('weVideo');
+  if (v) v.style.display = 'none';
+  weHidePreview();
+  if (weHostFrame) weHostFrame.style.display = 'none';
+}
+
+function weSceneHideMessage() {
+  const msg = document.getElementById('weSceneMsg');
+  if (msg) msg.style.display = 'none';
+  if (weHostFrame) weHostFrame.style.display = weSceneIsVideo() ? 'none' : 'block';
+}
+
+/* Static preview shown on top of the black iframe while a scene.pkg/zip is
+   being mounted. Scene mounting can take several seconds; without this the
+   wallpaper flashes black (or the previous smoke frame) every time. */
+function weShowPreview() {
+  const img = document.getElementById('wePreviewImg');
+  if (!img) return;
+  const scene = currentWeScene();
+  if (!scene || !scene.previewPath) {
+    img.style.display = 'none'; wePreviewWanted = false;
+    if (wePreviewSig) weLoadPreview(); // drop the previous scene's preview
+    return;
+  }
+  wePreviewWanted = true;
+  if (!wePreviewUrl || wePreviewSig !== scene.previewPath) {
+    weLoadPreview();
+    return;
+  }
+  img.src = wePreviewUrl;
+  img.style.display = 'block';
+}
+function weHidePreview() {
+  wePreviewWanted = false;
+  const img = document.getElementById('wePreviewImg');
+  if (img) img.style.display = 'none';
+}
+
+function weSceneSetStatus(text) {
+  document.querySelectorAll('.we-scene-box .we-scene-name').forEach(n => { n.textContent = text; });
+}
+
+/* Renderer budget. As the desktop wallpaper the WE scene follows the global
+   "Wallpaper quality" (eco / normal / high): fps cap, backing-store DPR,
+   video upload scale and the library's particle/post tiers. In a normal window
+   it renders at full quality. All values are hot-applied by the host. */
+function weSceneQualityConfig() {
+  const wallpaper = window.__wpWallpaperMode === true;
+  const qn = wallpaper ? (WALL_QUALITY[wallQuality] ? wallQuality : 'normal') : 'high';
+  const q = WALL_QUALITY[qn] || WALL_QUALITY.normal;
+  // renderDpr is a multiplier of CSS pixels, not of device pixels. Passing the
+  // raw 0.5/0.75/1 here made the wallpaper renderer draw 1280x720 on a 1.5x
+  // display and let the compositor upscale it (the "blurry after switching"
+  // report). Scale by the actual device DPR so "high" is 1:1 native.
+  const dpr = Math.max(1, Number(window.devicePixelRatio) || 1);
+  return {
+    fps: wallpaper ? q.fps : 60,
+    renderDpr: wallpaper ? q.scale * dpr : 0, // 0 = auto (device DPR)
+    videoTexScale: wallpaper ? (qn === 'high' ? 1 : 0.5) : 1,
+    quality: qn === 'eco'
+      ? { antiAliasing: 'off', particles: 'low', postProcessing: 'low' }
+      : qn === 'normal'
+        ? { antiAliasing: 'off', particles: 'medium', postProcessing: 'medium' }
+        : { antiAliasing: 'off', particles: 'high', postProcessing: 'high' },
+  };
+}
+
+/* ===== WE SCENE SETTINGS (project.json → general.properties) =====
+   Wallpaper Engine authors expose a property tree in project.json. Rendering
+   all of it would be unusable (some scenes have 300+ entries), so the same
+   rules as WE are used: only bool/slider/color/combo/textinput are controls,
+   and a control is visible only while its `condition` expression is true.
+   The expressions shipped by WE are simple (`a.value == true && b.value == 2`,
+   `[1,2].includes(c.value)`), so they are parsed here instead of being passed
+   to eval/Function — a downloaded wallpaper must never execute code in the
+   app window. */
+const WE_SCENE_PROP_TYPES = new Set(['bool', 'slider', 'color', 'combo', 'textinput']);
+const WE_SCENE_PROP_LABELS = {
+  ui_browse_playlist_modal_settings_transition_circular: 'Corner radius',
+  ui_browse_properties_scheme_color: 'Scheme color',
+  ui_browse_properties_volume: 'Volume',
+  ui_browse_select_prompt: 'Background type',
+  ui_editor_blending_darken: 'Darken',
+  ui_editor_character_separation_threshold: 'Character separation',
+  ui_editor_effect_chromatic_abberation_title: 'Chromatic aberration',
+  ui_editor_effect_opacity_title: 'Opacity',
+  ui_editor_preset_clock_title: 'Clock',
+  ui_editor_project_settings_modal_clear_color: 'Clear color',
+  ui_editor_properties_alpha: 'Alpha',
+  ui_editor_properties_animation_speed: 'Animation speed',
+  ui_editor_properties_blur: 'Blur',
+  ui_editor_properties_blur_scale: 'Blur scale',
+  ui_editor_properties_color: 'Color',
+  ui_editor_properties_distance_inner: 'Inner distance',
+  ui_editor_properties_font: 'Font',
+  ui_editor_properties_fuzziness: 'Fuzziness',
+  ui_editor_properties_glow: 'Glow',
+  ui_editor_properties_noise: 'Noise',
+  ui_editor_properties_opacity: 'Opacity',
+  ui_editor_properties_pivot_offset_x: 'Pivot offset X',
+  ui_editor_properties_pivot_offset_y: 'Pivot offset Y',
+  ui_editor_properties_scale: 'Scale',
+  ui_editor_properties_settings: 'Settings',
+  ui_editor_properties_size: 'Size',
+  ui_editor_properties_speed: 'Speed',
+  ui_editor_properties_strength: 'Strength',
+  ui_editor_properties_type: 'Type',
+  ui_editor_properties_use_24h_format: '24-hour format',
+  ui_editor_scene_options_camera_parallax_amount: 'Camera parallax',
+  ui_editor_scene_options_camera_shake_speed: 'Camera shake speed',
+  ui_editor_script_snippet_drag_drop: 'Drag and drop',
+  ui_editor_user_properties_type_color: 'Color',
+};
+const wePropsCache = new Map();
+const wePropsInflight = new Map();
+
+function wePrettifyPropKey(key) {
+  let s = String(key || '')
+    .replace(/^ui_editor_properties_/, '')
+    .replace(/^ui_editor_(scene_options_|effect_|project_settings_modal_|script_snippet_|user_properties_type_|preset_)/, '')
+    .replace(/^ui_browse_(properties_|playlist_modal_settings_)?/, '')
+    .replace(/^ui_/, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : 'Setting';
+}
+
+function wePropText(raw, loc) {
+  const t = String(raw == null ? '' : raw).trim();
+  if (!t) return '';
+  if (t.indexOf('<') >= 0) {
+    const plain = t.replace(/<[^>]*>/g, ' ').replace(/&[^;]+;/g, ' ').replace(/\s+/g, ' ').trim();
+    return plain;
+  }
+  const direct = loc[t] || loc[t.toLowerCase()];
+  if (direct) return String(direct);
+  return WE_SCENE_PROP_LABELS[t] || WE_SCENE_PROP_LABELS[t.toLowerCase()] || wePrettifyPropKey(t);
+}
+
+function wePropLabel(def, key, loc) {
+  const label = wePropText(def && def.text, loc);
+  return label || wePrettifyPropKey(key);
+}
+
+/* Parses condition expressions into a tiny AST. Supported grammar is exactly
+   what WE emits: members (`a.value`), literals, arrays, `includes`, `&&`,
+   `||`, `!`, parentheses and loose comparisons. Nothing is executed. */
+function weLexCondition(src) {
+  const out = [];
+  const s = String(src);
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '"' || c === "'") {
+      const quote = c;
+      i++;
+      let v = '';
+      while (i < s.length && s[i] !== quote) {
+        if (s[i] === '\\' && i + 1 < s.length) { v += s[i + 1]; i += 2; }
+        else v += s[i++];
+      }
+      if (i >= s.length) throw new Error('unterminated string');
+      i++;
+      out.push({ t: 'lit', v: v });
+      continue;
+    }
+    if (/[0-9]/.test(c) || (c === '-' && /[0-9]/.test(s[i + 1] || ''))) {
+      let j = i + 1;
+      while (j < s.length && /[0-9.]/.test(s[j])) j++;
+      out.push({ t: 'lit', v: Number(s.slice(i, j)) });
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(c)) {
+      let j = i + 1;
+      while (j < s.length && /[A-Za-z0-9_$]/.test(s[j])) j++;
+      const w = s.slice(i, j);
+      if (w === 'true') out.push({ t: 'lit', v: true });
+      else if (w === 'false') out.push({ t: 'lit', v: false });
+      else out.push({ t: 'id', v: w });
+      i = j;
+      continue;
+    }
+    const three = s.slice(i, i + 3);
+    const two = s.slice(i, i + 2);
+    if (three === '===' || three === '!==') { out.push({ t: 'op', v: three }); i += 3; continue; }
+    if (two === '==' || two === '!=' || two === '>=' || two === '<=' || two === '&&' || two === '||') {
+      out.push({ t: 'op', v: two }); i += 2; continue;
+    }
+    if ('!<>()[],.'.indexOf(c) >= 0) { out.push({ t: c, v: c }); i++; continue; }
+    throw new Error('unexpected character: ' + c);
+  }
+  return out;
+}
+
+function weParseCondition(src) {
+  const toks = weLexCondition(src);
+  let p = 0;
+  const peek = () => toks[p] && toks[p].t;
+  const take = (t) => {
+    if (peek() !== t) throw new Error('expected ' + t);
+    return toks[p++];
+  };
+  function parseOr() {
+    let node = parseAnd();
+    while (peek() === 'op' && toks[p].v === '||') {
+      p++;
+      node = { k: 'or', a: node, b: parseAnd() };
+    }
+    return node;
+  }
+  function parseAnd() {
+    let node = parseCompare();
+    while (peek() === 'op' && toks[p].v === '&&') {
+      p++;
+      node = { k: 'and', a: node, b: parseCompare() };
+    }
+    return node;
+  }
+  function parseCompare() {
+    let node = parseUnary();
+    const t = toks[p];
+    if (t && t.t === 'op' && ['==', '!=', '===', '!==', '<', '>', '<=', '>='].indexOf(t.v) >= 0) {
+      p++;
+      node = { k: 'cmp', op: t.v, a: node, b: parseUnary() };
+    }
+    return node;
+  }
+  function parseUnary() {
+    if (peek() === '!' || (peek() === 'op' && toks[p].v === '!')) {
+      p++;
+      return { k: 'not', a: parseUnary() };
+    }
+    return parsePostfix();
+  }
+  function parsePostfix() {
+    let node = parsePrimary();
+    while (peek() === '.') {
+      p++;
+      const id = take('id').v;
+      if (peek() === '(') {
+        p++;
+        const args = [];
+        if (peek() !== ')') {
+          args.push(parseOr());
+          while (peek() === ',') { p++; args.push(parseOr()); }
+        }
+        take(')');
+        node = { k: 'call', obj: node, name: id, args: args };
+      } else {
+        node = { k: 'member', obj: node, name: id };
+      }
+    }
+    return node;
+  }
+  function parsePrimary() {
+    const t = toks[p];
+    if (!t) throw new Error('unexpected end');
+    if (t.t === 'lit' || t.t === 'id') { p++; return { k: t.t, v: t.v, name: t.t === 'id' ? t.v : undefined }; }
+    if (t.t === '[') {
+      p++;
+      const items = [];
+      if (peek() !== ']') {
+        items.push(parseOr());
+        while (peek() === ',') { p++; items.push(parseOr()); }
+      }
+      take(']');
+      return { k: 'arr', items: items };
+    }
+    if (t.t === '(') {
+      p++;
+      const n = parseOr();
+      take(')');
+      return n;
+    }
+    throw new Error('unexpected token');
+  }
+  const ast = parseOr();
+  if (p !== toks.length) throw new Error('trailing tokens');
+  return ast;
+}
+
+function weEvalCondition(ast, values) {
+  const evalNode = (n) => {
+    if (!n) return undefined;
+    if (n.k === 'lit') return n.v;
+    if (n.k === 'id') return values[n.name];
+    if (n.k === 'arr') return n.items.map(evalNode);
+    if (n.k === 'member') {
+      const obj = evalNode(n.obj);
+      if (n.name === 'value' && obj && typeof obj === 'object' && 'value' in obj) return obj.value;
+      if (n.name === 'length' && obj && typeof obj.length === 'number') return obj.length;
+      return obj && typeof obj === 'object' ? obj[n.name] : undefined;
+    }
+    if (n.k === 'call') {
+      const obj = evalNode(n.obj);
+      const args = n.args.map(evalNode);
+      if (n.name === 'includes' && Array.isArray(obj)) {
+        // WE scenes mix numeric and string option values (combos are often
+        // "1" in project.json but 1 in conditions). Match either strictly or
+        // with JS' loose equality, never execute anything.
+        return obj.some((v) => v === args[0] || v == args[0]);
+      }
+      return undefined;
+    }
+    if (n.k === 'not') return !evalNode(n.a);
+    if (n.k === 'and') return !!evalNode(n.a) && !!evalNode(n.b);
+    if (n.k === 'or') return !!evalNode(n.a) || !!evalNode(n.b);
+    if (n.k === 'cmp') {
+      const a = evalNode(n.a);
+      const b = evalNode(n.b);
+      switch (n.op) {
+        case '==': return a == b;
+        case '!=': return a != b;
+        case '===': return a === b;
+        case '!==': return a !== b;
+        case '<': return a < b;
+        case '>': return a > b;
+        case '<=': return a <= b;
+        case '>=': return a >= b;
+      }
+    }
+    return undefined;
+  };
+  try { return !!evalNode(ast); } catch (e) { return false; }
+}
+
+const weConditionCache = new Map();
+function weScenePropConditionOk(condition, values) {
+  const src = String(condition == null ? '' : condition).trim();
+  if (!src) return true;
+  let ast = weConditionCache.get(src);
+  if (ast === undefined) {
+    try { ast = weParseCondition(src); } catch (e) { ast = null; }
+    weConditionCache.set(src, ast);
+  }
+  if (!ast) return false; // unknown syntax: hide rather than show a broken row
+  return weEvalCondition(ast, values);
+}
+
+function buildWeSceneProps(project) {
+  const raw = (project && project.general && project.general.properties) || {};
+  const loc = (project && project.general && project.general.localization && project.general.localization['en-us']) || {};
+  const locMap = {};
+  for (const [k, v] of Object.entries(loc)) locMap[k] = v;
+  for (const [k, v] of Object.entries(loc)) locMap[k.toLowerCase()] = v;
+  const defaults = {};
+  const list = [];
+  for (const [key, def] of Object.entries(raw)) {
+    if (!def || typeof def !== 'object') continue;
+    defaults[key] = def.value;
+    if (!WE_SCENE_PROP_TYPES.has(def.type)) continue;
+    const order = Number(def.order);
+    list.push({
+      key: key,
+      def: def,
+      order: Number.isFinite(order) ? order : (Number(def.index) || 0),
+      label: wePropLabel(def, key, locMap),
+      section: false,
+    });
+  }
+  list.sort((a, b) => a.order - b.order);
+  const byKey = {};
+  for (const item of list) byKey[item.key] = item;
+  // A bool that other controls depend on is a section toggle in WE's UI.
+  for (const item of list) {
+    if (item.def.type !== 'bool') continue;
+    const needle = item.key + '.value';
+    item.section = list.some((other) => other !== item && String(other.def.condition || '').indexOf(needle) >= 0);
+  }
+  return { defs: list, byKey: byKey, defaults: defaults, loc: locMap, project: project };
+}
+
+function loadWeSceneProps(scene) {
+  if (!scene || scene.sceneType !== 'scene' || !scene.projectPath) return Promise.resolve(null);
+  const key = scene.path || scene.projectPath;
+  if (wePropsCache.has(key)) return Promise.resolve(wePropsCache.get(key));
+  if (wePropsInflight.has(key)) return wePropsInflight.get(key);
+  const p = tauriInvoke('read_we_scene_project', { path: scene.projectPath })
+    .then((project) => {
+      const meta = buildWeSceneProps(project);
+      wePropsCache.set(key, meta);
+      return meta;
+    })
+    .catch((e) => {
+      console.log('[we-scene] settings failed:', e);
+      return null;
+    })
+    .finally(() => { wePropsInflight.delete(key); });
+  wePropsInflight.set(key, p);
+  return p;
+}
+
+function weScenePropValues(scene, meta) {
+  const values = Object.assign({}, meta && meta.defaults);
+  const overrides = scene && scene.weProps;
+  if (overrides && typeof overrides === 'object') {
+    for (const [k, v] of Object.entries(overrides)) {
+      if (meta && meta.byKey[k]) values[k] = v;
+    }
+  }
+  return values;
+}
+
+function weSceneConditionValues(values) {
+  const out = {};
+  for (const [k, v] of Object.entries(values || {})) out[k] = { value: v };
+  return out;
+}
+
+/* Returns a shallow copy of project.json where the edited property values
+   replace the author defaults. The scene runtime reads project.general.
+   properties while it builds its first frame, so baking the overrides here
+   (instead of waiting for setProperties after `ready`) means the wallpaper is
+   never shown in its default state first. */
+function weProjectWithProps(project, values) {
+  const defs = project && project.general && project.general.properties;
+  if (!defs || typeof defs !== 'object' || !values) return project;
+  let changed = false;
+  const props = {};
+  for (const [k, def] of Object.entries(defs)) {
+    if (def && typeof def === 'object' && Object.prototype.hasOwnProperty.call(values, k) && values[k] !== def.value) {
+      props[k] = Object.assign({}, def, { value: values[k] });
+      changed = true;
+    } else {
+      props[k] = def;
+    }
+  }
+  if (!changed) return project;
+  return Object.assign({}, project, {
+    general: Object.assign({}, project.general, { properties: props }),
+  });
+}
+
+function normalizeWeScenePropValue(def, value) {
+  const type = def && def.type;
+  if (type === 'bool') return value === true || value === 'true' || value === 1 || value === '1';
+  if (type === 'slider') {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : (def && Number(def.value)) || 0;
+  }
+  if (type === 'color') {
+    if (Array.isArray(value)) return value.slice(0, 3).map((v) => Number(v) || 0).join(' ');
+    return String(value == null ? '' : value).trim();
+  }
+  if (type === 'combo') {
+    const opts = def && def.options;
+    const values = Array.isArray(opts) ? opts.map((o) => o && typeof o === 'object' ? o.value : o) : [];
+    const numeric = values.length > 0 && values.every((v) => /^-?\d+$/.test(String(v).trim()));
+    if (numeric) {
+      const n = Number(value);
+      if (Number.isFinite(n)) return n;
+    }
+    return String(value == null ? '' : value);
+  }
+  return String(value == null ? '' : value);
+}
+
+function weVec3ToHex(value) {
+  const parts = Array.isArray(value)
+    ? value
+    : String(value == null ? '' : value).trim().split(/\s+/).map(Number);
+  const r = Math.max(0, Math.min(1, Number(parts[0]) || 0));
+  const g = Math.max(0, Math.min(1, Number(parts[1]) || 0));
+  const b = Math.max(0, Math.min(1, Number(parts[2]) || 0));
+  return rgbToHex(r * 255, g * 255, b * 255);
+}
+
+function wePropOptionLabel(opt, loc) {
+  const raw = opt && typeof opt === 'object' ? opt.label : opt;
+  const text = wePropText(raw, loc);
+  return text || String(opt && typeof opt === 'object' ? opt.value : opt);
+}
+
+function wePropShowValue(def, value) {
+  if (def && def.type === 'color') return weVec3ToHex(value);
+  if (def && def.type === 'bool') return value ? 'on' : 'off';
+  if (def && def.type === 'slider') {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return String(value);
+    const prec = Math.max(0, Math.min(4, Number(def.precision) || 2));
+    let text = n.toFixed(prec);
+    if (text.indexOf('.') >= 0) text = text.replace(/0+$/, '').replace(/\.$/, '');
+    return text || '0';
+  }
+  return String(value == null ? '' : value);
+}
+
+/* One live property change: store the override on the entry (the only thing
+   that is persisted — untouched properties keep coming from project.json),
+   push it to the isolated renderer and optionally rebuild the form so
+   conditions react immediately. */
+function weSceneSetProp(scene, meta, key, value, rerender, afterRender) {
+  const item = meta && meta.byKey[key];
+  if (!item) return;
+  const norm = normalizeWeScenePropValue(item.def, value);
+  const defaults = meta.defaults || {};
+  scene.weProps = scene.weProps || {};
+  if (String(norm) === String(defaults[key])) delete scene.weProps[key];
+  else scene.weProps[key] = norm;
+  saveState();
+  if (weSceneActive && currentWeScene() === scene) weHostApplyProps({ [key]: norm });
+  if (rerender && typeof afterRender === 'function') afterRender();
+}
+
+function weHostApplyProps(props) {
+  if (!props || !Object.keys(props).length) return;
+  if (weHostFrame && weHostReady) {
+    try {
+      weHostFrame.contentWindow.postMessage({ source: 'windpaper', type: 'props', props: props }, '*');
+      return;
+    } catch (e) {}
+  }
+  wePendingProps = Object.assign({}, wePendingProps, props);
+}
+
+function weRenderSceneSettings(container, scene, meta, onChange) {
+  if (!container) return;
+  const scrollTop = container.scrollTop || 0;
+  container.innerHTML = '';
+  if (!meta || !meta.defs.length) {
+    const empty = document.createElement('div');
+    empty.className = 'we-props-empty';
+    empty.textContent = 'This scene has no adjustable settings.';
+    container.appendChild(empty);
+    return;
+  }
+  const values = weScenePropValues(scene, meta);
+  const conditionValues = weSceneConditionValues(values);
+  let shown = 0;
+  for (const item of meta.defs) {
+    if (!weScenePropConditionOk(item.def.condition, conditionValues)) continue;
+    const def = item.def;
+    const key = item.key;
+    const value = values[key];
+    const row = document.createElement('div');
+    row.className = 'we-prop';
+    if (def.type === 'bool') row.className += item.section ? ' we-prop-bool we-prop-section' : ' we-prop-bool';
+
+    if (def.type === 'bool') {
+      const name = document.createElement('span');
+      name.className = 'we-prop-name';
+      name.textContent = item.label;
+      name.title = item.label;
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !!value;
+      cb.addEventListener('change', () => onChange(key, cb.checked, true));
+      row.appendChild(name);
+      row.appendChild(cb);
+      container.appendChild(row);
+      shown++;
+      continue;
+    }
+
+    const head = document.createElement('div');
+    head.className = 'we-prop-head';
+    const name = document.createElement('span');
+    name.className = 'we-prop-name';
+    name.textContent = item.label;
+    name.title = item.label;
+    head.appendChild(name);
+    const val = document.createElement('span');
+    val.className = 'we-prop-val';
+    head.appendChild(val);
+    row.appendChild(head);
+
+    if (def.type === 'slider') {
+      const min = Number.isFinite(Number(def.min)) ? Number(def.min) : 0;
+      const max = Number.isFinite(Number(def.max)) ? Number(def.max) : 1;
+      const step = Number.isFinite(Number(def.step)) && Number(def.step) > 0 ? Number(def.step) : 0.01;
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.className = 'slider-generic we-prop-slider';
+      slider.min = String(min);
+      slider.max = String(max);
+      slider.step = String(step);
+      slider.value = String(Number(value));
+      val.textContent = wePropShowValue(def, slider.value);
+      slider.addEventListener('input', () => {
+        val.textContent = wePropShowValue(def, slider.value);
+        onChange(key, Number(slider.value), false);
+      });
+      slider.addEventListener('change', () => onChange(key, Number(slider.value), true));
+      row.appendChild(slider);
+    } else if (def.type === 'color') {
+      const sw = document.createElement('div');
+      sw.className = 'we-prop-color';
+      const hex = weVec3ToHex(value);
+      sw.style.background = hex;
+      val.textContent = hex;
+      sw.addEventListener('click', () => {
+        openColorPicker(sw, hex, (nextHex) => {
+          sw.style.background = nextHex;
+          val.textContent = nextHex;
+          onChange(key, hexToVec3(nextHex).join(' '), false);
+        });
+      });
+      row.appendChild(sw);
+    } else if (def.type === 'combo') {
+      const sel = document.createElement('select');
+      sel.className = 'we-prop-select';
+      const optsRaw = Array.isArray(def.options) ? def.options : [];
+      const wanted = String(value);
+      let found = false;
+      for (const opt of optsRaw) {
+        const optValue = opt && typeof opt === 'object' ? opt.value : opt;
+        const option = document.createElement('option');
+        option.value = String(optValue);
+        option.textContent = wePropOptionLabel(opt, meta.loc);
+        if (String(optValue) === wanted) found = true;
+        sel.appendChild(option);
+      }
+      if (!found && optsRaw.length) sel.value = String(optsRaw[0] && typeof optsRaw[0] === 'object' ? optsRaw[0].value : optsRaw[0]);
+      else sel.value = wanted;
+      val.textContent = '';
+      sel.addEventListener('change', () => onChange(key, sel.value, true));
+      row.appendChild(sel);
+    } else if (def.type === 'textinput') {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'we-prop-text';
+      input.value = String(value == null ? '' : value);
+      val.textContent = '';
+      input.addEventListener('change', () => onChange(key, input.value, true));
+      row.appendChild(input);
+    } else {
+      continue;
+    }
+    container.appendChild(row);
+    shown++;
+  }
+  if (!shown) {
+    const empty = document.createElement('div');
+    empty.className = 'we-props-empty';
+    empty.textContent = 'No settings are available in the current state.';
+    container.appendChild(empty);
+  }
+  container.scrollTop = scrollTop;
+}
+
+function weSceneApplyQuality() {
+  if (weSceneIsVideo()) return;
+  if (!weSceneActive || !weHostFrame || !weHostReady) return;
+  try {
+    weHostFrame.contentWindow.postMessage(
+      { source: 'windpaper', type: 'quality', options: weSceneQualityConfig() }, '*');
+  } catch (e) {}
+}
+
+/* All open Background windows re-read the global WE state. */
+function refreshBgUIAll() {
+  document.querySelectorAll('.win').forEach(w => {
+    if (typeof w._refreshBgUI === 'function') { try { w._refreshBgUI(); } catch (e) {} }
+  });
+}
+
+/* Create the renderer iframe (once). Resolves when the host signals hello. */
+function ensureWeHost() {
+  if (weHostFrame && weHostReady) return Promise.resolve(weHostFrame);
+  if (weHostLoading) return weHostLoading;
+  weHostLoading = (async () => {
+    const layer = document.getElementById('weScene');
+    if (!layer) throw new Error('scene layer missing');
+    if (!weHostFrame) {
+      const hostPath = await tauriInvoke('we_scene_host_path', {});
+      const f = document.createElement('iframe');
+      f.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+      f.setAttribute('allow', 'autoplay');
+      f.setAttribute('scrolling', 'no');
+      f.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;display:block;background:#000;';
+      f.src = assetUrl(hostPath);
+      f.addEventListener('error', () => weSceneShowMessage('Wallpaper Engine renderer failed to load.\n\nTry restarting Windpaper.'));
+      weHostFrame = f;
+      layer.appendChild(f);
+    }
+    await new Promise((resolve, reject) => {
+      if (weHostReady) return resolve();
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        if (weHostReady) { clearInterval(iv); resolve(); }
+        else if (Date.now() - t0 > 15000) { clearInterval(iv); reject(new Error('renderer host timeout')); }
+      }, 100);
+    });
+    weHostLoading = null;
+    return weHostFrame;
+  })().catch(e => { weHostLoading = null; throw e; });
+  return weHostLoading;
+}
+
+async function mountWeSceneNow() {
+  if (!weSceneActive) return;
+  const scene = currentWeScene();
+  if (!scene) return;
+  if (weSceneIsVideo(scene)) { applyWeVideo(); return; }
+  if (!scene.pkgPath) { weSceneFailed('This wallpaper has no scene.pkg'); return; }
+  let frame;
+  try { frame = await ensureWeHost(); }
+  catch (e) { weSceneFailed(e && e.message ? e.message : String(e)); return; }
+  if (!weSceneActive || currentWeScene() !== scene) return;
+  if (!weHostReady) { wePendingMount = true; return; }
+
+  const token = ++weMountToken;
+  try {
+    const [pkgRaw, project] = await Promise.all([
+      tauriInvoke('read_we_scene_pkg', { path: scene.pkgPath }),
+      scene.projectPath
+        ? tauriInvoke('read_we_scene_project', { path: scene.projectPath }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    if (token !== weMountToken || !weSceneActive || currentWeScene() !== scene) return;
+    const pkg = asArrayBuffer(pkgRaw);
+    if (!pkg) throw new Error('scene.pkg returned no bytes');
+    let projectForScene = project;
+    if (project) {
+      // Warm the settings card from the same project.json we are about to
+      // hand to the renderer (no second IPC read when the window is open).
+      let meta = wePropsCache.get(scene.path || scene.projectPath);
+      if (!meta) {
+        meta = buildWeSceneProps(project);
+        wePropsCache.set(scene.path || scene.projectPath, meta);
+      }
+      refreshBgUIAll();
+      // Bake the overrides into project.general.properties: the renderer reads
+      // them while building the scene, so the first frame already matches the
+      // settings card (no visible flash of the author defaults).
+      projectForScene = weProjectWithProps(project, weScenePropValues(scene, meta));
+    }
+    weShowPreview();
+    weSceneHideMessage();
+    weSceneSetStatus((scene.title || scene.name) + ' · loading…');
+    frame.contentWindow.postMessage(
+      { source: 'windpaper', type: 'mount', pkg: pkg, project: projectForScene, key: scene.path, options: weSceneQualityConfig() },
+      '*', [pkg]
+    );
+    // If the desktop is already occluded, the mount must not start a render
+    // loop behind a hidden page (that state also produced stale video frames
+    // on some WebView2 GPU drivers). The host remembers the pause and applies
+    // it as soon as the scene finishes mounting.
+    frame.contentWindow.postMessage(
+      { source: 'windpaper', type: window.__wpPaused ? 'pause' : 'resume' }, '*');
+  } catch (e) {
+    weSceneFailed('Cannot read the scene: ' + e);
+  }
+}
+
+function weSceneFailed(message) {
+  console.log('[we-scene] failed:', message);
+  showToast('Wallpaper Engine wallpaper failed: ' + message, 'err');
+  weSceneShowMessage('Wallpaper Engine wallpaper could not be rendered.\n\n' + message +
+    '\n\nPick another wallpaper in the Background window (Mode → + Add background…).');
+  if (weHostFrame) {
+    try { weHostFrame.contentWindow.postMessage({ source: 'windpaper', type: 'destroy' }, '*'); } catch (e) {}
+  }
+}
+
+function startWeScene() {
+  const scene = currentWeScene();
+  if (!scene) {
+    weSceneActive = false;
+    weSceneShowMessage('No Wallpaper Engine wallpaper selected.\n\nOpen Background → + Add background… and choose a .zip with scene.pkg or a video wallpaper.');
+    return;
+  }
+  weSceneActive = true;
+  if (!weSceneIsVideo(scene)) releaseWeVideo();
+  weSceneHideMessage();
+  // Show the static preview immediately: creating the host iframe and reading
+  // a 10+ MB scene.pkg takes a moment, and the layer is black until then.
+  weShowPreview();
+  const layer = document.getElementById('weScene');
+  if (layer) layer.style.display = 'block';
+  applyCanvasVisibility();
+  weSceneSetStatus(scene.title || scene.name);
+  mountWeSceneNow();
+}
+
+function stopWeScene() {
+  weSceneActive = false;
+  wePendingMount = false;
+  wePendingProps = null;
+  weMountToken++;
+  releaseWeVideo();
+  weHidePreview();
+  const layer = document.getElementById('weScene');
+  if (layer) layer.style.display = 'none';
+  if (weHostFrame) {
+    try { weHostFrame.contentWindow.postMessage({ source: 'windpaper', type: 'destroy' }, '*'); } catch (e) {}
+    weHostFrame.style.display = 'block';
+  }
+  weSceneHideMessage();
+}
+
+/* Paper-scene messages from the isolated iframe. The source check is strict:
+   only OUR iframe may drive the scene state. */
+window.addEventListener('message', (ev) => {
+  if (!weHostFrame || ev.source !== weHostFrame.contentWindow) return;
+  const d = ev.data;
+  if (!d || d.source !== 'we-scene-host') return;
+  if (d.type === 'hello') {
+    weHostReady = true;
+    try {
+      weHostFrame.contentWindow.postMessage(
+        { source: 'windpaper', type: window.__wpPaused ? 'pause' : 'resume' }, '*');
+    } catch (e) {}
+    if (wePendingProps) {
+      const pending = wePendingProps;
+      wePendingProps = null;
+      weHostApplyProps(pending);
+    }
+    if (weSceneActive && currentWeScene() && wePendingMount) { wePendingMount = false; mountWeSceneNow(); }
+    return;
+  }
+  if (!weSceneActive) return;
+  if (d.type === 'ready') {
+    weSceneHideMessage();
+    weHidePreview();
+    const scene = currentWeScene();
+    weSceneSetStatus(scene ? (scene.title || scene.name) : '');
+    if (d.ms > 5000) showToast('Wallpaper Engine scene started in ' + Math.round(d.ms / 1000) + ' s');
+  } else if (d.type === 'error') {
+    weSceneFailed(String(d.message || 'unknown renderer error'));
+  } else if (d.type === 'diagnostic' && d.lvl === 'error') {
+    console.log('[we-scene diag]', d.msg);
+  }
+});
+
+/* Load scene preview (gif/jpg) for the settings card and the loading layer.
+   One blob URL is shared by every <img class="we-preview"> and the
+   full-screen #wePreviewImg. */
+async function weLoadPreview() {
+  const imgs = document.querySelectorAll('.we-preview');
+  const full = document.getElementById('wePreviewImg');
+  const scene = currentWeScene();
+  const path = scene && scene.previewPath;
+  const sig = path || '';
+  if (sig !== wePreviewSig) {
+    wePreviewSig = sig;
+    if (wePreviewUrl) { try { URL.revokeObjectURL(wePreviewUrl); } catch (e) {} wePreviewUrl = null; }
+    imgs.forEach(img => { delete img.dataset.sig; });
+    if (full) { full.removeAttribute('src'); full.style.display = 'none'; }
+    if (path) {
+      try {
+        const raw = await tauriInvoke('read_we_scene_preview', { path: path });
+        const buf = asArrayBuffer(raw);
+        if (!buf) throw new Error('no preview bytes');
+        const ext = (path.split('.').pop() || 'gif').toLowerCase();
+        const mime = ext === 'png' ? 'image/png' : (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/gif';
+        wePreviewUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
+      } catch (e) {
+        console.log('[we-scene] preview failed:', e);
+        wePreviewUrl = null;
+        wePreviewSig = '';
+      }
+    }
+  }
+  if (!imgs.length && !full) return;
+  if (!wePreviewUrl) {
+    imgs.forEach(img => { img.style.display = 'none'; img.removeAttribute('src'); });
+    if (full) { full.style.display = 'none'; full.removeAttribute('src'); }
+    return;
+  }
+  imgs.forEach(img => {
+    img.src = wePreviewUrl;
+    // A scene with a settings card hides the inline preview (the full-screen
+    // loading overlay uses #wePreviewImg, not this <img>).
+    img.style.display = img.dataset.enabled === '0' ? 'none' : 'block';
+  });
+  if (full) {
+    full.src = wePreviewUrl;
+    full.style.display = wePreviewWanted ? 'block' : 'none';
+  }
+}
+
+/* Unique display name in the same list as custom video/image backgrounds. */
+function uniqueCustomBgName(base) {
+  let n = String(base || 'Wallpaper Engine').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Wallpaper Engine';
+  let candidate = n, i = 2;
+  while (customBgs.some(b => b.name === candidate)) candidate = n + ' (' + (i++) + ')';
+  return candidate;
+}
+
+/* Imported Wallpaper Engine wallpapers become ordinary customBgs entries:
+   they appear in the Mode list as separate backgrounds and survive deleting
+   the original folder/zip (zips are extracted into <config>/we-scenes). */
+function addWeEntry(info, preferredName) {
+  const existing = customBgs.find(b => b.kind === 'we' && b.path === info.path);
+  const name = existing ? existing.name : uniqueCustomBgName(preferredName || info.title || 'Wallpaper Engine');
+  const entry = {
+    name: name,
+    kind: 'we',
+    sourceKind: info.kind,
+    sceneType: info.sceneType,
+    path: info.path,
+    title: info.title,
+    pkgPath: info.pkgPath,
+    videoPath: info.videoPath,
+    projectPath: info.projectPath,
+    previewPath: info.previewPath,
+  };
+  if (existing) Object.assign(existing, entry);
+  else customBgs.push(entry);
+  return entry;
+}
+
+/* Pick + import a folder or zip. A picked wallpaper becomes the active
+   background and gets its own entry in the background list. */
+async function pickWeSceneFlow(kind, preferredName) {
+  try {
+    const picked = await tauriInvoke(kind === 'zip' ? 'pick_we_scene_zip' : 'pick_we_scene_folder', {});
+    if (!picked || !picked.path) return;
+    showToast(kind === 'zip' ? 'Extracting Wallpaper Engine wallpaper…' : 'Opening Wallpaper Engine wallpaper…');
+    const info = await tauriInvoke('import_we_scene', { srcPath: picked.path });
+    const entry = addWeEntry(info, preferredName);
+    setBgMode('custom:' + entry.name);
+    refreshBgUIAll();
+    saveState();
+    weLoadPreview();
+    showToast('Wallpaper Engine wallpaper: ' + (info.title || entry.name));
+  } catch (e) {
+    console.log('[we-scene] import failed:', e);
+    showToast('Wallpaper Engine wallpaper: ' + e, 'err');
   }
 }
 
@@ -962,7 +2039,7 @@ function ensurePresets(mode) {
   });
 }
 function renderShader() {
-  if (bgMode !== shaderMode || !isShaderMode(bgMode) || !sprog) { shaderRunning = false; return; }
+  if (weSceneActive || bgMode !== shaderMode || !isShaderMode(bgMode) || !sprog) { shaderRunning = false; return; }
   if (document.hidden || window.__wpPaused || sglLost) { shaderRunning = false; shaderLast = 0; return; }
   const real = performance.now();
   const minFrame = 1000 / (window.__shFps || 60);
@@ -996,6 +2073,15 @@ window.__wpSetPaused = function (v) {
   v = !!v;
   if (window.__wpPaused === v) return;
   window.__wpPaused = v;
+  // Wallpaper Engine scene lives in an iframe; pause its render loop too.
+  if (weSceneActive && weHostFrame && weHostReady) {
+    try { weHostFrame.contentWindow.postMessage({ source: 'windpaper', type: v ? 'pause' : 'resume' }, '*'); } catch (e) {}
+  }
+  // WE video wallpapers decode in the parent layer: stop the media clock.
+  if (weSceneActive && weSceneIsVideo()) {
+    const wv = document.getElementById('weVideo');
+    if (wv) { if (v) wv.pause(); else playWeVideo(); }
+  }
   if (v) {
     // PAUSE: fully shut down the WebView2 GPU compositor.
     // Stopping the rAF loops (loop2d/renderSmoke/cpuMeter/tickFps) is NOT ENOUGH:
@@ -1044,7 +2130,7 @@ window.__wpSetPaused = function (v) {
         applyShaderMode(bgMode);
       }
       // Custom background: rebuild/refresh media (resumes the video too)
-      if (!window.__wpPaused && isCustomMode(bgMode) && !document.hidden) {
+      if (!window.__wpPaused && isCustomMode(bgMode) && !isWeMode(bgMode) && !document.hidden) {
         applyCustomBgMedia();
       }
     }).catch(function () { if (++tries < 50) setTimeout(subscribe, 300); });
@@ -1071,16 +2157,36 @@ const smokeOk = initSmoke(); if (smokeOk) { resizeSmoke(); applyGlState(); rende
 /* Canvas visibility by current bgMode — single source of truth, called
    from setBgMode and from __wpSetPaused(false) (render resume) */
 function applyCanvasVisibility() {
+  const weLayer = document.getElementById('weScene');
+  const cbl = document.getElementById('customBg');
+  if (booting) {
+    smokeCanvas.style.display = 'none';
+    canvas.style.display = 'none';
+    shaderCanvas.style.display = 'none';
+    if (cbl) { cbl.style.display = 'none'; releaseCustomMedia(cbl); }
+    if (weLayer) weLayer.style.display = 'none';
+    return;
+  }
+  const isWe = isWeMode(bgMode);
+  // Wallpaper Engine scene owns the layer: hide every built-in renderer.
+  if (weSceneActive && isWe) {
+    smokeCanvas.style.display = 'none';
+    canvas.style.display = 'none';
+    shaderCanvas.style.display = 'none';
+    if (cbl) { cbl.style.display = 'none'; releaseCustomMedia(cbl); }
+    if (weLayer) weLayer.style.display = 'block';
+    return;
+  }
+  if (weLayer) weLayer.style.display = 'none';
   const isSmoke = bgMode === 'smoke';
   const isSh = isShaderMode(bgMode);
-  const isCustom = isCustomMode(bgMode);
+  const isCustom = isCustomMode(bgMode) && !isWe;
   smokeCanvas.style.display = isSmoke ? 'block' : 'none';
-  canvas.style.display = (!isSmoke && !isSh && !isCustom) ? 'block' : 'none';
+  canvas.style.display = (!isSmoke && !isSh && !isCustom && !isWe) ? 'block' : 'none';
   shaderCanvas.style.display = isSh ? 'block' : 'none';
   // Custom background layer: video/webp-gif/html from the user's file.
   // Leaving a custom background fully releases its media — a hidden video
   // otherwise keeps its decoded-frame buffers in the renderer.
-  const cbl = document.getElementById('customBg');
   if (cbl) {
     cbl.style.display = isCustom ? 'block' : 'none';
     if (isCustom) applyCustomBgMedia();
@@ -1088,11 +2194,20 @@ function applyCanvasVisibility() {
   }
 }
 function setBgMode(m) {
+  const enteringWe = isWeMode(m);
   bgMode = m;
+  if (!enteringWe) {
+    wePrevMode = m;
+    if (weSceneActive) stopWeScene();
+  }
   applyCanvasVisibility();
   // Quality limits — for the SETTINGS of the NEW mode (per-mode bgSettings.quality).
   // BEFORE startShader: the program is built right away with the needed octave count (FBM_OCT).
   updateQualityForMode();
+  if (enteringWe) {
+    startWeScene();
+    return;
+  }
   if (isCustomMode(m)) {
     // Custom file background: canvases are hidden, the media element is
     // (re)built and started by applyCanvasVisibility → applyCustomBgMedia
@@ -1261,12 +2376,39 @@ async function loadState() {
     } else if (state.palette || state.smokeSpeed !== undefined) {
       bgSettings.smoke.speed = (state.smokeSpeed !== undefined) ? state.smokeSpeed : bgSettings.smoke.speed;
     }
-    // Custom backgrounds (files). Filter broken entries; if the saved bgMode
-    // points to a deleted custom background — fall back to smoke.
+    // Custom backgrounds (files and imported WE wallpapers). Re-validate WE
+    // entries: their extracted copy in <config>/we-scenes must still exist.
     if (Array.isArray(state.customBgs)) {
-      customBgs = state.customBgs.filter(b => b && b.name && b.file && b.kind);
+      const raw = state.customBgs.filter(b => b && b.name && b.kind && (b.kind === 'we' ? b.path : b.file));
+      customBgs = [];
+      for (const b of raw) {
+        if (b.kind !== 'we') { customBgs.push(b); continue; }
+        try {
+          const info = await tauriInvoke('we_scene_info', { path: b.path });
+          customBgs.push(Object.assign({}, b, info, { kind: 'we', name: b.name }));
+        } catch (e) {
+          console.log('WE wallpaper unavailable:', b.name, e);
+        }
+      }
     }
     if (isCustomMode(bgMode) && !customBgEntry(bgMode)) bgMode = 'smoke';
+
+    // Migrate the old single-slot WE scene (settings.weScene) into a normal
+    // custom background entry, so it appears in the Mode list and can be
+    // deleted like any other imported wallpaper.
+    let migratedWe = null;
+    if (state.weScene && state.weScene.path) {
+      try {
+        const info = await tauriInvoke('we_scene_info', { path: state.weScene.path });
+        legacyWeScene = info;
+        migratedWe = addWeEntry(info, state.weScene.title || info.title);
+      } catch (e) {
+        console.log('WE scene unavailable:', e);
+        legacyWeScene = null;
+      }
+    }
+    if (bgMode === 'we') bgMode = migratedWe ? 'custom:' + migratedWe.name : 'smoke';
+    if (isWeMode(bgMode) && !currentWeScene()) bgMode = 'smoke';
 
     // PER-MODE PRESETS: the old shared state.presets (smoke) migrates into
     // bgSettings.smoke.presets; other modes get the default 6
@@ -1278,6 +2420,7 @@ async function loadState() {
     ['smoke'].concat(SHADER_MODES).forEach(ensurePresets);
 
     syncSmokeUniforms();
+    booting = false;
     // Apply the loaded wallpaper quality immediately: if starting in
     // wallpaper and the wp-wallpaper event from the backend has not arrived yet (or arrived before
     // settings are loaded) — applyWallQuality uses the loaded wallQuality.
@@ -1510,7 +2653,7 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
     el.innerHTML = `<div class="win-bar"><span class="win-title">${termTitle} · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body terminal-body" id="term-container-${id}" style="position: relative;"><div id="term-${id}" style="width: 100%; height: 100%; display: flex; flex-direction: column;"></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`;
   }
   else if (type === 'settings') { el.innerHTML = `<div class="win-bar"><span class="win-title">settings · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Window blur</span><span class="blur-val" style="color:var(--win-accent,#8fd6ff)">20px</span></div><input type="range" class="slider-generic set-blur" min="0" max="40" value="20"><div class="set-sep"></div><div class="set-row"><span>Window color</span><div class="cp-swatch set-wincolor"></div></div><div class="set-row" style="margin-top:6px"><span>Color visibility</span><span class="blur-val wintint-val" style="color:var(--win-accent,#8fd6ff)">82%</span></div><input type="range" class="slider-generic set-wintint" min="0" max="100" value="82"><div class="set-sep"></div><div class="set-row"><span>Move / RMB</span><input type="checkbox" class="set-interactive" checked></div><div class="set-row"><span>Auto-layout</span><input type="checkbox" class="set-autolayout" checked></div><div class="set-row"><span>Axis snap</span><input type="checkbox" class="set-snap" checked></div><div class="set-sep"></div><div class="set-row"><span>Autostart</span><input type="checkbox" class="set-autostart"></div><div class="set-row"><span>Monitor</span><select class="set-monitor"><option value="0">Default</option></select></div><div class="set-sep"></div><div class="set-row"><span>Wallpaper quality</span><select class="set-wallquality"><option value="eco">Eco · 30 FPS · 0.5×</option><option value="normal">Normal · 30 FPS · 0.75×</option><option value="high">High · 60 FPS · 1×</option></select></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:6px"><span>Window mode</span><div style="display:flex;gap:6px"><button class="set-wallpaper-btn" style="flex:1">Set as wallpaper</button><button class="set-normal-btn" style="flex:1">Normal mode</button></div></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
-  else if (type === 'background') { el.innerHTML = `<div class="win-bar"><span class="win-title">background · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Mode</span><select class="bg-mode-select"><option value="smoke">Smoke waves</option><option value="R">Random</option><option value="C">Cube</option><option value="B">Bounce</option><option value="clouds">Clouds</option><option value="aurora">Aurora</option><option value="nebula">Nebula</option><option value="flows">Light flows</option><option value="ink">Ink</option><option value="sky">Sky</option><option value="__add__" data-add="1">+ Add background…</option></select><button class="bg-del-btn" title="Delete this background" style="display:none">✕</button></div><div class="set-sep"></div><div class="bg-smoke-only"><div class="cp-swatch-row"><span>Dark</span><div class="cp-swatch" data-key="dark"></div></div><div class="cp-swatch-row"><span>Mid</span><div class="cp-swatch" data-key="mid"></div></div><div class="cp-swatch-row"><span>Bright</span><div class="cp-swatch" data-key="bright"></div></div><div class="cp-swatch-row"><span>White</span><div class="cp-swatch" data-key="white"></div></div></div><div class="bg-shader-only"><div class="bg-shader-colors"></div></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:5px"><span>Presets</span><div class="bg-presets bg-mode-presets"></div></div><div class="bg-speed-row bg-speed-label"><span>Speed</span><span class="val bg-speed-val">1.20×</span></div><input type="range" class="slider-generic bg-speed" min="0" max="200" value="120"><div class="bg-custom-blur bg-speed-label"><span>Blur</span><span class="val bg-blur-val">0px</span></div><input type="range" class="slider-generic bg-blur" min="0" max="40" value="0"></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
+  else if (type === 'background') { el.innerHTML = `<div class="win-bar"><span class="win-title">background · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body"><div class="set-row"><span>Mode</span><select class="bg-mode-select"><option value="smoke">Smoke waves</option><option value="R">Random</option><option value="C">Cube</option><option value="B">Bounce</option><option value="clouds">Clouds</option><option value="aurora">Aurora</option><option value="nebula">Nebula</option><option value="flows">Light flows</option><option value="ink">Ink</option><option value="sky">Sky</option><option value="__add__" data-add="1">+ Add background…</option></select><button class="bg-del-btn" title="Delete this background" style="display:none">✕</button></div><div class="set-sep"></div><div class="we-scene-box"><div class="set-row"><span>WE wallpaper</span><span class="we-scene-name">none</span></div><div class="set-row" style="gap:5px"><button class="we-pick-btn we-pick-folder">Add folder</button><button class="we-pick-btn we-pick-zip">Add .zip</button></div><img class="we-preview" alt=""><div class="we-props"></div><div class="we-hint">scene.pkg / video from Wallpaper Engine · .zip copied into appdata</div></div><div class="set-sep"></div><div class="bg-smoke-only"><div class="cp-swatch-row"><span>Dark</span><div class="cp-swatch" data-key="dark"></div></div><div class="cp-swatch-row"><span>Mid</span><div class="cp-swatch" data-key="mid"></div></div><div class="cp-swatch-row"><span>Bright</span><div class="cp-swatch" data-key="bright"></div></div><div class="cp-swatch-row"><span>White</span><div class="cp-swatch" data-key="white"></div></div></div><div class="bg-shader-only"><div class="bg-shader-colors"></div></div><div class="set-sep"></div><div class="set-row" style="flex-direction:column;align-items:stretch;gap:5px"><span>Presets</span><div class="bg-presets bg-mode-presets"></div></div><div class="bg-speed-row bg-speed-label"><span>Speed</span><span class="val bg-speed-val">1.20×</span></div><input type="range" class="slider-generic bg-speed" min="0" max="200" value="120"><div class="bg-custom-blur bg-speed-label"><span>Blur</span><span class="val bg-blur-val">0px</span></div><input type="range" class="slider-generic bg-blur" min="0" max="40" value="0"></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
   else if (type === 'bt-battery') { el.innerHTML = `<div class="win-bar"><span class="win-title">bt battery · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body bt-body"><div class="bt-row"><span class="bt-label">Устройство</span><select class="bt-select"></select></div><div class="bt-big" id="bt-big-${id}">-- %</div><div class="bt-status" id="bt-status-${id}">загрузка...</div><div class="bt-bar-wrap"><div class="bt-bar" id="bt-bar-${id}" style="width:0%"></div></div><div class="bt-meta"><span class="bt-source" id="bt-source-${id}"></span><span class="bt-rate" id="bt-rate-${id}"></span></div><div class="bt-chart-title">Последние 12 часов и следующие 12 (прогноз)</div><div class="bt-chart-wrap" id="bt-chart-wrap-${id}"><canvas class="bt-chart" id="bt-chart-${id}"></canvas><div class="bt-tip" id="bt-tip-${id}"></div></div><div class="bt-axis"><span>12 ч назад</span><span>Сейчас</span><span>через 12 ч</span></div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
 
   const winObj = { el, x: 0, y: 0, w: 300, h: 160, tick: null, type };
@@ -2289,7 +3432,8 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
       }
     });
   } else if (type === 'background') {
-    const bgSel = el.querySelector('.bg-mode-select'), smokeSwatches = el.querySelectorAll('.bg-smoke-only .cp-swatch'), presetsEl = el.querySelector('.bg-mode-presets'), presetsWrap = presetsEl ? presetsEl.closest('.set-row') : null, colorsEl = el.querySelector('.bg-shader-colors'), speedSlider = el.querySelector('.bg-speed'), speedVal = el.querySelector('.bg-speed-val'), smokeOnly = el.querySelector('.bg-smoke-only'), shaderOnly = el.querySelector('.bg-shader-only'), speedRow = el.querySelector('.bg-speed-row'), blurRow = el.querySelector('.bg-custom-blur'), blurSlider = el.querySelector('.bg-blur'), blurVal2 = el.querySelector('.bg-blur-val'), delBtn = el.querySelector('.bg-del-btn');
+    const bgSel = el.querySelector('.bg-mode-select'), smokeSwatches = el.querySelectorAll('.bg-smoke-only .cp-swatch'), presetsEl = el.querySelector('.bg-mode-presets'), presetsWrap = presetsEl ? presetsEl.closest('.set-row') : null, colorsEl = el.querySelector('.bg-shader-colors'), speedSlider = el.querySelector('.bg-speed'), speedVal = el.querySelector('.bg-speed-val'), smokeOnly = el.querySelector('.bg-smoke-only'), shaderOnly = el.querySelector('.bg-shader-only'), speedRow = el.querySelector('.bg-speed-row'), blurRow = el.querySelector('.bg-custom-blur'), blurSlider = el.querySelector('.bg-blur'), blurVal2 = el.querySelector('.bg-blur-val'), delBtn = el.querySelector('.bg-del-btn'), weBox = el.querySelector('.we-scene-box'), weName = el.querySelector('.we-scene-name'), wePreview = el.querySelector('.we-preview'), wePropsEl = el.querySelector('.we-props'), wePickFolder = el.querySelector('.we-pick-folder'), wePickZip = el.querySelector('.we-pick-zip');
+    let wePropsToken = 0;
     /* Update UI for the current mode: show the settings block of THIS mode
        (each background has its own color set), speed, presets. Called on
        window opening and on mode change in the select. */
@@ -2297,20 +3441,60 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
       const isSh = isShaderMode(bgMode);
       const isSmoke = bgMode === 'smoke';
       const isCustom = isCustomMode(bgMode);
+      const isWe = isWeMode(bgMode);
       const entry = isCustom ? customBgEntry(bgMode) : null;
       smokeOnly.style.display = isSmoke ? '' : 'none';
       shaderOnly.style.display = isSh ? '' : 'none';
       // Presets — only for modes with colors (smoke / shader ones)
       if (presetsWrap) presetsWrap.style.display = (isSmoke || isSh) ? '' : 'none';
       bgSel.value = bgMode;
+      if (weBox) weBox.style.display = isWe ? 'flex' : 'none';
+      const weNow = isWe ? currentWeScene() : null;
+      if (weName) weName.textContent = weNow ? (weNow.title || weNow.name) : 'none';
+      if (wePreview && isWe) weLoadPreview();
+      // Scene entries replace the still preview with the scene's own settings
+      // (project.json → general.properties). Video wallpapers keep the preview.
+      const weHasSettings = !!(weNow && weNow.sceneType === 'scene');
+      const token = ++wePropsToken;
+      if (wePropsEl) {
+        if (weHasSettings) {
+          if (wePreview) { wePreview.dataset.enabled = '0'; wePreview.style.display = 'none'; }
+          wePropsEl.style.display = 'flex';
+          const metaKey = weNow.path || weNow.projectPath;
+          const render = (meta) => {
+            if (token !== wePropsToken || !isWeMode(bgMode)) return;
+            weRenderSceneSettings(wePropsEl, weNow, meta, (key, val, commit) => {
+              weSceneSetProp(weNow, meta, key, val, commit, () => render(meta));
+            });
+          };
+          const cached = wePropsCache.get(metaKey);
+          if (cached) {
+            render(cached);
+          } else {
+            wePropsEl.innerHTML = '<div class="we-props-empty">Loading scene settings…</div>';
+            loadWeSceneProps(weNow).then((meta) => {
+              if (token !== wePropsToken) return;
+              if (meta) render(meta);
+              else wePropsEl.innerHTML = '<div class="we-props-empty">Settings unavailable for this scene.</div>';
+            });
+          }
+        } else {
+          wePropsEl.style.display = 'none';
+          wePropsEl.innerHTML = '';
+          if (wePreview) {
+            wePreview.dataset.enabled = '1';
+            if (isWe) wePreview.style.display = 'block';
+          }
+        }
+      }
       // The delete button exists only for a custom (user-added) background
       if (delBtn) delBtn.style.display = isCustom ? '' : 'none';
       // Custom background controls: video — Speed + Blur; image — Blur only;
       // html — none of them (empty settings panel, as requested).
       const showSpeed = isCustom && entry && entry.kind === 'video';
       const showBlur = isCustom && entry && (entry.kind === 'video' || entry.kind === 'image');
-      if (speedRow) speedRow.style.display = (isCustom && !showSpeed) ? 'none' : '';
-      speedSlider.style.display = (isCustom && !showSpeed) ? 'none' : '';
+      if (speedRow) speedRow.style.display = ((isCustom && !showSpeed) || isWe) ? 'none' : '';
+      speedSlider.style.display = ((isCustom && !showSpeed) || isWe) ? 'none' : '';
       if (blurRow) blurRow.style.display = showBlur ? '' : 'none';
       if (blurSlider) blurSlider.style.display = showBlur ? '' : 'none';
       if (isCustom) {
@@ -2325,6 +3509,7 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
         }
         return;
       }
+      if (isWe) return;
       // Per-mode speed: smoke stores its multiplier as smokeSpeed (0.25x step),
       // shader ones — bgSettings[mode].speed (0..2 time multiplier)
       const st = bgSetting(bgMode);
@@ -2356,6 +3541,9 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
       }
       buildPresetCards();
     }
+    // Exposed so a scene import / renderer failure can refresh every open
+    // Background window (the select, the scene name, the preview).
+    el._refreshBgUI = refreshBgUI;
     /* Preset cards of the CURRENT mode (6 items, stored per-mode in
        bgSettings[mode].presets):
        Left-click — load preset colors, right-click — instantly save current
@@ -2387,19 +3575,33 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
       customBgs.forEach(b => {
         const o = document.createElement('option');
         o.value = 'custom:' + b.name;
-        o.textContent = b.name;
+        o.textContent = (b.kind === 'we' ? 'WE · ' : '') + b.name;
         o.setAttribute('data-custom', '1');
         bgSel.insertBefore(o, addOpt);
       });
     }
-    /* ADD FLOW: file dialog → name modal → copy into <config>/backgrounds/<Name>/ */
+    /* ADD FLOW: file dialog → name modal → copy into <config>/backgrounds/<Name>/
+       (or extract a Wallpaper Engine .zip into <config>/we-scenes and add it
+       as a regular background entry). */
     async function addCustomBgFlow() {
       let picked = null;
       try { picked = await tauriInvoke('pick_background_file', {}); } catch (e) { showToast('Dialog error: ' + e, 'err'); }
       if (!picked || !picked.path) { refreshBgUI(); return; }
+      const isZip = /\.zip$/i.test(picked.path);
       const name = await askBgName(picked.name || 'New background');
       if (!name) { refreshBgUI(); return; }
       try {
+        if (isZip) {
+          showToast('Extracting Wallpaper Engine wallpaper…');
+          const info = await tauriInvoke('import_we_scene', { srcPath: picked.path });
+          const entry = addWeEntry(info, name);
+          rebuildCustomOptions();
+          setBgMode('custom:' + entry.name);
+          refreshBgUI(); saveState();
+          weLoadPreview();
+          showToast('Wallpaper Engine wallpaper added: ' + (info.title || entry.name));
+          return;
+        }
         showToast('Copying the file…');
         const added = await tauriInvoke('add_custom_background', { name: name, srcPath: picked.path });
         const kind = added.kind || (isVideoExt(added.file) ? 'video' : (isImageExt(added.file) ? 'image' : 'html'));
@@ -2485,6 +3687,8 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
     }
 
     rebuildCustomOptions();
+    if (wePickFolder) wePickFolder.addEventListener('click', () => pickWeSceneFlow('folder'));
+    if (wePickZip) wePickZip.addEventListener('click', () => pickWeSceneFlow('zip'));
     refreshBgUI();
 
     bgSel.addEventListener('change', () => {
@@ -2493,19 +3697,20 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
       setBgMode(v); refreshBgUI(); saveState();
     });
     /* DELETE: only for custom backgrounds (the button is hidden for the
-       built-in ones). Removes the copied folder from disk via the backend,
-       drops the entry from the list and falls back to smoke if it was
-       the active background. */
+       built-in ones). Removes the copied file/folder from disk via the
+       backend, drops the entry from the list and falls back to smoke if it
+       was the active background. */
     delBtn.addEventListener('click', async () => {
       const entry = isCustomMode(bgMode) ? customBgEntry(bgMode) : null;
       if (!entry) return;
       const yes = await askConfirm('Delete background "' + entry.name + '"? Its copied file will be removed from disk.');
       if (!yes) return;
       try {
-        await tauriInvoke('delete_custom_background', { name: entry.name });
+        if (bgMode === 'custom:' + entry.name) setBgMode('smoke');
+        if (entry.kind === 'we') await tauriInvoke('delete_we_scene', { path: entry.path });
+        else await tauriInvoke('delete_custom_background', { name: entry.name });
         customBgs = customBgs.filter(b => b.name !== entry.name);
         showToast('Background deleted: ' + entry.name);
-        if (bgMode === 'custom:' + entry.name) setBgMode('smoke');
         rebuildCustomOptions();
         refreshBgUI();
         saveState();
@@ -2705,7 +3910,11 @@ createRandom(); createCube(); createBounce(); setBgMode(bgMode); resize();
 
 addEventListener('load', async () => {
   const loaded = await loadState();
-  if (!loaded) { createWindow('clock'); setTimeout(() => createWindow('system'), 100); setTimeout(() => createWindow('calendar'), 200); }
+  if (!loaded) {
+    booting = false;
+    setBgMode(bgMode);
+    createWindow('clock'); setTimeout(() => createWindow('system'), 100); setTimeout(() => createWindow('calendar'), 200);
+  }
   updateManualModeClass(); document.body.classList.toggle('no-move', !interactive);
 });
 

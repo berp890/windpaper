@@ -1,6 +1,6 @@
 [package]
 name = "windppaper"
-version = "1.2.0"
+version = "1.3.0"
 description = "windppaper - animated wallpaper with desktop windows"
 authors = ["you"]
 edition = "2021"
@@ -15,6 +15,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
 rfd = "0.15"
+# Wallpaper Engine scenes: unpack user-selected .zip into appdata
+zip = { version = "2", default-features = false, features = ["deflate"] }
 tauri-plugin-shell = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-autostart = "2"

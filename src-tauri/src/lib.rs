@@ -102,8 +102,8 @@ async fn pick_background_file() -> Option<PickedFile> {
     rfd::AsyncFileDialog::new()
         .set_title("Choose a background file")
         .add_filter(
-            "Backgrounds (video / webp / gif / html)",
-            &["mp4", "webm", "mov", "m4v", "mkv", "webp", "gif", "png", "jpg", "jpeg", "html", "htm"],
+            "Backgrounds (video / webp / gif / html / Wallpaper Engine zip)",
+            &["mp4", "webm", "mov", "m4v", "mkv", "webp", "gif", "png", "jpg", "jpeg", "html", "htm", "zip"],
         )
         .pick_file()
         .await
@@ -788,6 +788,8 @@ fn list_monitors(app: AppHandle) -> Vec<serde_json::Value> {
 // молчаливыми ретраями встраивания раз в 2 секунды.
 // Перезапуск explorer: WS_CHILD умирает вместе с WorkerW — приложение
 // остается в трее, пересоздает главное окно и встраивает его заново.
+
+mod we_scene;
 
 #[cfg(windows)]
 pub mod bluetooth;
@@ -2976,6 +2978,15 @@ pub fn run() {
             add_custom_background,
             delete_custom_background,
             custom_bg_root,
+            we_scene::pick_we_scene_folder,
+            we_scene::pick_we_scene_zip,
+            we_scene::import_we_scene,
+            we_scene::we_scene_info,
+            we_scene::delete_we_scene,
+            we_scene::read_we_scene_pkg,
+            we_scene::read_we_scene_project,
+            we_scene::read_we_scene_preview,
+            we_scene::we_scene_host_path,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
