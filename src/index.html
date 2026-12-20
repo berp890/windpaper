@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>windppaper</title>
+<script type="module" src="components.js"></script>
 <!--
   Tauri v2 automatically injects window.__TAURI_INTERNALS__.invoke() at startup.
   We do not need the @tauri-apps/api npm package — we use internals directly.
@@ -62,7 +63,7 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
   #smokeCanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; }
   #shaderCanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: none; z-index: 0; }
   #windows { position: fixed; inset: 0; pointer-events: none; z-index: 500; }
-  .win { position: absolute; pointer-events: auto; background: var(--win-bg, rgba(8,8,8,0.82)); backdrop-filter: blur(var(--win-blur, 20px)) saturate(1.3); border: 1px solid #2c2c2c; border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,0.85); color: #d0d0d0; display: flex; flex-direction: column; overflow: hidden; }
+  .win { position: absolute; pointer-events: auto; background: var(--win-bg, rgba(8,8,8,0.82)); backdrop-filter: blur(var(--win-blur, 20px)) saturate(1.3); border: 1px solid #2c2c2c; border-radius: var(--wp-radius, 10px); box-shadow: 0 0 var(--wp-glow-px, 0px) color-mix(in srgb, var(--wp-style-accent, #b8c7ff) var(--wp-glow, 0%), transparent), 0 16px 40px rgba(0,0,0,0.85); color: #d0d0d0; display: flex; flex-direction: column; overflow: hidden; }
   body { cursor: default; }
   body.no-move .win-bar { cursor: default; }
   body.no-move .win-close { cursor: pointer; }
@@ -71,6 +72,9 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
   .win-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; background: var(--win-bar-bg, rgba(18,18,18,0.75)); border-bottom: 1px solid var(--win-accent-line, #222); cursor: grab; user-select: none; flex-shrink: 0; }
   .win-title { font-size: 9px; letter-spacing: 1.6px; text-transform: uppercase; color: #666; display: flex; align-items: center; gap: 7px; }
   .win-title::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--win-accent, #777); }
+  /* Readability on bright wallpapers: a faint dark halo behind glyphs keeps
+     the text legible even with a nearly transparent window tint. */
+  .win-body, .win-title { text-shadow: 0 1px 2px rgba(0,0,0,0.75), 0 0 14px rgba(0,0,0,0.45); }
   .win-close { background: none; border: none; color: #555; font-family: inherit; font-size: 13px; cursor: pointer; padding: 2px 5px; border-radius: 5px; }
   .win-close:hover { background: rgba(200,60,60,0.2); color: #ff8888; }
   body.no-move .win-close { color: #333 !important; cursor: not-allowed !important; }
@@ -200,6 +204,416 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
   .bt-tip { position:absolute; display:none; background:rgba(8,8,8,0.96); border:1px solid #3a3a3a; border-radius:5px; padding:3px 7px; font-size:10px; line-height:1.3; color:#bbb; pointer-events:none; white-space:nowrap; z-index:3; transform:translate(-50%,-100%); box-shadow:0 4px 12px rgba(0,0,0,0.6); }
   .bt-tip-t { color:#8a8a8a; }
   .bt-tip-v { color:#8ee06a; font-weight:600; font-size:11px; }
+
+  /* ============================================================
+     DESKTOP 2.0 — the desktop itself is display-only. Every control
+     lives in the tray-opened control center below. The editor is the
+     only mode where the windows accept the mouse.
+     ============================================================ */
+  body.desk-mode #windows { pointer-events: none !important; }
+  body.desk-mode .win { pointer-events: none !important; }
+  /* Desktop exceptions: the terminal accepts clicks/typing and the BT chart
+     tooltip can be inspected by holding LMB. Everything else stays display-only. */
+  body.desk-mode .win.win-terminal { pointer-events: auto !important; }
+  body.desk-mode .win.win-bt .bt-chart-wrap, body.desk-mode .win.win-bt .bt-chart { pointer-events: auto !important; }
+  body.desk-mode .win.win-terminal:focus-within { border-color: var(--win-accent-line, #6a6a6a); }
+  body.desk-mode .win.win-terminal .win-bar { cursor: default; }
+  body.desk-mode .win-close, body.desk-mode .win-handle { display: none !important; }
+  body.desk-mode #ctxMenu { display: none !important; }
+  body.editor-mode .win { pointer-events: auto !important; outline: 1px solid rgba(255,255,255,0.08); }
+  body.editor-mode .win-handle { opacity: 0.7; pointer-events: auto; }
+  body.editor-mode .win-close { display: none !important; }
+  body.editor-mode .win:hover { border-color: rgba(255,255,255,0.55); }
+  body.editor-mode .win-bar { cursor: grab; }
+  body.editor-mode.win-nochrome .win-bar { display: flex !important; }
+  #mergeCanvas { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 499; pointer-events: none; display: none; overflow: visible; }
+  body.liquid-merge #mergeCanvas { display: block; }
+  body.liquid-merge .win { box-shadow: 0 10px 28px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.14); }
+  body.liquid-merge .win + .win { outline: 1px solid rgba(150,220,255,.10); outline-offset: 3px; }
+  #editPanel { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 9000; display: none; align-items: center; gap: 10px; padding: 10px 12px; background: rgba(10,10,12,0.94); border: 1px solid #2c2c32; border-radius: 14px; box-shadow: 0 24px 80px rgba(0,0,0,0.75); backdrop-filter: blur(18px); font: 11px/1.4 'JetBrains Mono', Consolas, monospace; color: #bbb; cursor: grab; user-select: none; }
+  body.editor-mode #editPanel { display: flex; }
+  #editPanel.ep-dragging { cursor: grabbing; border-color: #55555f; }
+  #editPanel button, #editPanel #editSnapChip { cursor: pointer; }
+  #editPanel svg { pointer-events: none; }
+  #editPanel .ep-dot { width: 8px; height: 8px; border-radius: 50%; background: #7ee0a8; box-shadow: 0 0 12px #7ee0a8; }
+  #editPanel .ep-title { color: #eee; font-weight: 600; letter-spacing: .4px; }
+  #editPanel .ep-hint { color: #777; max-width: 300px; }
+  #editPanel button { background: #17171b; border: 1px solid #2c2c32; color: #ccc; border-radius: 8px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  #editPanel button:hover { border-color: #555; color: #fff; }
+  #editPanel button.ep-save { background: #eaeaea; border-color: #eaeaea; color: #0a0a0b; font-weight: 600; }
+  #editPanel button.ep-cancel { background: transparent; }
+  #editSnapChip { color: #888; font-size: 10px; border: 1px solid #2c2c32; border-radius: 99px; padding: 4px 9px; }
+  body.editor-mode .win::after { content: ''; position: absolute; inset: 0; pointer-events: none; border: 1px dashed rgba(255,255,255,0.14); border-radius: inherit; }
+
+  /* Per-style accent used by the "glow" tuning slider. */
+  body.win-style-classic { --wp-style-accent: #b8c7ff; }
+  body.win-style-terminal { --wp-style-accent: #5cff9e; }
+  body.win-style-liquid { --wp-style-accent: #9fd8ff; }
+  body.win-style-material { --wp-style-accent: #ffb86b; }
+  body.win-style-minimal { --wp-style-accent: #cfd3dc; }
+  body.win-style-aurora { --wp-style-accent: #7fffe0; }
+  body.win-style-neon { --wp-style-accent: #4de8ff; }
+  /* ==== Window appearance styles ==== */
+  /* Every style keeps the user's color/tint underneath, so the color and
+     transparency sliders keep working for all of them. */
+  body.win-style-terminal .win { border-radius: var(--wp-radius, 2px); border: 1px solid rgba(96,255,160,0.30); background-color: color-mix(in srgb, var(--win-bg, rgba(8,8,8,.82)) 62%, #02100a); background-image: linear-gradient(180deg, rgba(30,255,150,0.05), transparent 60%); backdrop-filter: blur(calc(var(--win-blur, 20px) * 0.45)) saturate(1.2); box-shadow: 0 0 var(--wp-glow-px, 0px) color-mix(in srgb, var(--wp-style-accent, #5cff9e) var(--wp-glow, 0%), transparent), 0 0 0 1px rgba(0,0,0,0.8), 0 18px 50px rgba(0,0,0,0.75); }
+  body.win-style-terminal .win-bar { background: color-mix(in srgb, var(--win-bar-bg, rgba(4,22,12,.92)) 70%, rgba(4,22,12,0.92)); border-bottom: 1px solid rgba(96,255,160,0.20); }
+  body.win-style-terminal .win-title { color: #76d99d; letter-spacing: 2px; }
+  body.win-style-terminal .win-title::before { background: #5cff9e; border-radius: 1px; box-shadow: 0 0 9px #5cff9e; }
+  body.win-style-terminal .win-body { color: #9dffc0; }
+  body.win-style-terminal .win::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(0deg, rgba(0,0,0,0.20) 0 1px, transparent 1px 3px); opacity: .35; }
+  body.win-style-liquid .win { border-radius: var(--wp-radius, 22px); border: 1px solid var(--liquid-edge, rgba(255,255,255,.25)); background-color: color-mix(in srgb, var(--win-bg, rgba(8,8,8,.82)) 68%, rgba(255,255,255,.12)); background-image: linear-gradient(145deg, rgba(255,255,255,.17), transparent 38%, rgba(255,255,255,.035)); backdrop-filter: blur(var(--liquid-blur, 18px)) saturate(1.55); box-shadow: 0 0 var(--wp-glow-px, 0px) color-mix(in srgb, var(--wp-style-accent, #9fd8ff) var(--wp-glow, 0%), transparent), inset 0 1px 0 rgba(255,255,255,.28), inset 0 -1px 0 rgba(0,0,0,.24), 0 20px 48px rgba(0,0,0,.42); }
+  body.win-style-liquid .win::before { content: ''; position: absolute; inset: 0; border-radius: inherit; background: radial-gradient(120% 85% at 18% -10%, rgba(255,255,255,0.22), transparent 55%); pointer-events: none; }
+  body.win-style-liquid .win-bar { background: transparent; border-bottom: 1px solid rgba(255,255,255,0.12); }
+  body.win-style-liquid .win-body { color: #f0f4f8; }
+  body.win-style-material .win { border-radius: var(--wp-radius, 18px); border: 1px solid rgba(255,255,255,0.08); background-color: var(--win-bg, rgba(18,18,20,0.94)); background-image: linear-gradient(160deg, color-mix(in srgb, var(--win-accent, #6a6a6a) 34%, transparent), color-mix(in srgb, var(--win-accent, #6a6a6a) 12%, rgba(12,12,14,0.96))); box-shadow: 0 0 var(--wp-glow-px, 0px) color-mix(in srgb, var(--wp-style-accent, #ffb86b) var(--wp-glow, 0%), transparent), 0 20px 50px rgba(0,0,0,0.50); }
+  body.win-style-material .win-bar { background: transparent; border-bottom: 1px solid rgba(255,255,255,0.08); }
+  body.win-style-material .win-title::before { border-radius: 3px; }
+  body.win-style-minimal .win { border-radius: var(--wp-radius, 6px); border: 1px solid rgba(255,255,255,0.08); background-color: var(--win-bg, rgba(10,10,12,0.72)); backdrop-filter: blur(calc(var(--win-blur, 20px) * 0.8)); box-shadow: 0 0 var(--wp-glow-px, 0px) color-mix(in srgb, var(--wp-style-accent, #cfd3dc) var(--wp-glow, 0%), transparent), 0 12px 34px rgba(0,0,0,0.45); }
+  body.win-style-minimal .win-bar { background: transparent; border-bottom: none; }
+  body.win-style-minimal .win-title { color: #8a8a8a; }
+  /* Aurora: soft gradient glass with a luminous edge */
+  body.win-style-aurora .win { border-radius: var(--wp-radius, 20px); border: 1px solid rgba(140,255,230,0.28); background-color: color-mix(in srgb, var(--win-bg, rgba(8,12,14,0.75)) 78%, #0b2a2a); background-image: linear-gradient(135deg, rgba(111,255,214,0.16), rgba(120,160,255,0.08) 42%, rgba(255,140,220,0.07) 74%, rgba(255,255,255,0.04)); backdrop-filter: blur(calc(var(--win-blur, 20px) * 1.2)) saturate(1.55); box-shadow: 0 0 var(--wp-glow-px, 0px) color-mix(in srgb, var(--wp-style-accent, #7fffe0) var(--wp-glow, 0%), transparent), inset 0 1px 0 rgba(200,255,245,0.22), inset 0 -1px 0 rgba(0,0,0,0.35), 0 24px 64px rgba(0,0,0,0.55); }
+  body.win-style-aurora .win-bar { background: linear-gradient(90deg, rgba(111,255,214,0.10), rgba(120,160,255,0.07)); border-bottom: 1px solid rgba(140,255,230,0.16); }
+  body.win-style-aurora .win-title { color: #aef7e6; }
+  body.win-style-aurora .win-title::before { background: linear-gradient(135deg, #7fffe0, #8ea8ff); box-shadow: 0 0 8px rgba(127,255,224,0.65); }
+  body.win-style-aurora .win-body { color: #e8fbf7; }
+  /* Neon: dark glass with cyan/violet glow line */
+  body.win-style-neon .win { border-radius: var(--wp-radius, 14px); border: 1px solid rgba(77,232,255,0.42); background-color: color-mix(in srgb, var(--win-bg, rgba(6,6,12,0.88)) 82%, #080b18); background-image: linear-gradient(160deg, rgba(77,232,255,0.09), rgba(170,90,255,0.08) 55%, rgba(0,0,0,0)); backdrop-filter: blur(calc(var(--win-blur, 20px) * 0.9)) saturate(1.35); box-shadow: 0 0 var(--wp-glow-px, 0px) color-mix(in srgb, var(--wp-style-accent, #4de8ff) var(--wp-glow, 0%), transparent), inset 0 0 0 1px rgba(77,232,255,0.10), 0 22px 60px rgba(0,0,0,0.72); }
+  body.win-style-neon .win-bar { background: rgba(8,10,20,0.72); border-bottom: 1px solid rgba(77,232,255,0.26); }
+  body.win-style-neon .win-title { color: #8defff; letter-spacing: 2px; }
+  body.win-style-neon .win-title::before { background: #4de8ff; border-radius: 1px; box-shadow: 0 0 9px #4de8ff, 0 0 18px rgba(170,90,255,0.7); }
+  body.win-style-neon .win-body { color: #d9f7ff; }
+  body.win-nochrome .win-bar { display: none; }
+  body.win-noborder .win { border-color: transparent !important; }
+
+  /* ==== Control center (#settings) ==== */
+  body.settings-mode { background: #08080a; color: #c9c9cf; cursor: default; }
+  body.settings-mode > :not(#shRoot):not(script):not(.cp-popup):not(.sh-modal-backdrop) { display: none !important; }
+  body.settings-mode .cp-popup { z-index: 11500 !important; }
+  body.settings-mode .win { pointer-events: auto; }
+  #shRoot { display: none; position: fixed; inset: 0; z-index: 10000; flex-direction: column; background: radial-gradient(120% 90% at 70% -10%, #17171c 0%, #0a0a0c 46%, #070708 100%); font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace; }
+  body.settings-mode #shRoot { display: flex; }
+  .sh-titlebar { height: 44px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 16px; border-bottom: 1px solid #17171b; user-select: none; }
+  .sh-titlebar .sh-brand { display: flex; align-items: center; gap: 9px; font-size: 11px; letter-spacing: 2.4px; text-transform: uppercase; color: #d8d8de; }
+  .sh-brand .sh-mark { width: 18px; height: 18px; border-radius: 6px; background: linear-gradient(145deg,#fff,#8f8f9c); color: #0a0a0c; display: grid; place-items: center; font-weight: 700; font-size: 11px; letter-spacing: 0; }
+  .sh-winbtns { display: flex; gap: 2px; }
+  .sh-winbtns button { width: 34px; height: 28px; background: none; border: none; color: #777; border-radius: 6px; font: 13px/1 'Segoe UI', sans-serif; cursor: pointer; }
+  .sh-winbtns button:hover { background: #1a1a1f; color: #fff; }
+  .sh-winbtns button.sh-close:hover { background: #7a2626; color: #fff; }
+  .sh-shell { flex: 1; display: flex; min-height: 0; }
+  .sh-side { width: 214px; flex: none; padding: 18px 12px 14px; border-right: 1px solid #17171b; display: flex; flex-direction: column; gap: 4px; }
+  .sh-side-label { font-size: 9px; letter-spacing: 1.6px; text-transform: uppercase; color: #4e4e58; padding: 0 10px 8px; }
+  .sh-nav { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 9px; border: 1px solid transparent; background: none; color: #8d8d97; font: 11px/1.2 'JetBrains Mono', Consolas, monospace; text-align: left; cursor: pointer; }
+  .sh-nav svg { width: 16px; height: 16px; flex: none; opacity: .8; }
+  .sh-nav:hover { background: #101014; color: #ddd; }
+  .sh-nav.active { background: #151519; border-color: #24242a; color: #fff; }
+  .sh-nav.active svg { opacity: 1; }
+  .sh-side-foot { margin-top: auto; padding: 10px; font-size: 9px; line-height: 1.6; color: #484850; }
+  .sh-content { flex: 1; min-width: 0; overflow-y: auto; padding: 30px 34px 44px; scrollbar-width: thin; scrollbar-color: #2a2a30 transparent; }
+  .sh-content::-webkit-scrollbar { width: 8px; }
+  .sh-content::-webkit-scrollbar-thumb { background: #26262c; border-radius: 8px; }
+  .sh-page { display: none; max-width: 900px; margin: 0 auto; animation: shFade .18s ease; }
+  .sh-page.active { display: block; }
+  @keyframes shFade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .sh-h1 { font-size: 21px; font-weight: 600; color: #f2f2f5; letter-spacing: -.3px; margin-bottom: 5px; }
+  .sh-sub { font-size: 10.5px; color: #6c6c76; line-height: 1.5; margin-bottom: 24px; max-width: 640px; }
+  .sh-h2 { font-size: 9px; letter-spacing: 1.8px; text-transform: uppercase; color: #5a5a64; margin: 26px 0 10px; }
+  .sh-card { background: #0f0f12; border: 1px solid #1d1d22; border-radius: 14px; padding: 16px 18px; }
+  .sh-card + .sh-card { margin-top: 10px; }
+  .sh-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 0; }
+  .sh-row + .sh-row { border-top: 1px solid #17171b; }
+  .sh-row-label { font-size: 11px; color: #bcbcc4; }
+  .sh-row-hint { font-size: 9px; color: #5c5c66; margin-top: 3px; line-height: 1.4; max-width: 420px; }
+  .sh-row-value { font-size: 10px; color: #767680; flex: none; }
+  .sh-select { background: #151519; color: #d6d6dc; border: 1px solid #27272e; border-radius: 8px; padding: 6px 9px; font: 10.5px 'JetBrains Mono', Consolas, monospace; outline: none; min-width: 140px; }
+  .sh-select:focus { border-color: #4a4a55; }
+  .sh-btn { background: #17171b; border: 1px solid #2b2b32; color: #d4d4da; border-radius: 8px; padding: 7px 13px; font: 10.5px 'JetBrains Mono', Consolas, monospace; cursor: pointer; white-space: nowrap; }
+  .sh-btn:hover { border-color: #4a4a55; color: #fff; }
+  .sh-btn.primary { background: #ededf0; border-color: #ededf0; color: #0a0a0c; font-weight: 600; }
+  .sh-btn.primary:hover { background: #fff; }
+  .sh-btn.danger { border-color: #4a2626; color: #e89898; }
+  .sh-btn.danger:hover { background: #2a1414; border-color: #7a3a3a; }
+  .sh-btn.small { padding: 5px 9px; font-size: 9.5px; }
+  .sh-input { background: #0a0a0c; border: 1px solid #27272e; border-radius: 8px; color: #d6d6dc; padding: 7px 10px; font: 10.5px 'JetBrains Mono', Consolas, monospace; outline: none; }
+  .sh-input:focus { border-color: #4a4a55; }
+  .sh-range { -webkit-appearance: none; appearance: none; width: 160px; height: 3px; background: #2a2a31; border-radius: 3px; outline: none; }
+  .sh-range::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #ededf0; box-shadow: 0 0 0 3px rgba(255,255,255,0.06); cursor: pointer; }
+  .sh-switch { width: 34px; height: 20px; border-radius: 99px; background: #232329; border: 1px solid #303038; position: relative; flex: none; cursor: pointer; transition: background .15s, border-color .15s; }
+  .sh-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #7c7c86; transition: transform .16s, background .16s; }
+  .sh-switch.on { background: #e8e8ec; border-color: #e8e8ec; }
+  .sh-switch.on::after { transform: translateX(14px); background: #0a0a0c; }
+  .sh-swatch { width: 30px; height: 22px; border-radius: 6px; border: 1px solid #3a3a42; cursor: pointer; flex: none; }
+
+  /* Background picker carousel */
+  .sh-bg-strip { display: flex; gap: 12px; overflow-x: auto; overflow-y: hidden; padding: 2px 2px 12px; scrollbar-width: thin; scrollbar-color: #26262c transparent; }
+  .sh-bg-strip::-webkit-scrollbar { height: 6px; }
+  .sh-bg-strip::-webkit-scrollbar-thumb { background: #26262c; border-radius: 6px; }
+  .sh-bg-card { flex: none; width: 148px; background: none; border: none; padding: 0; text-align: left; cursor: pointer; font-family: inherit; }
+  .sh-bg-thumb { display: block; position: relative; width: 148px; height: 88px; border-radius: 11px; overflow: hidden; border: 1px solid #26262c; background: #101014; transition: border-color .15s, transform .15s; }
+  .sh-bg-card:hover .sh-bg-thumb { border-color: #47474f; transform: translateY(-1px); }
+  .sh-bg-card.sel .sh-bg-thumb { border-color: #f0f0f4; box-shadow: 0 0 0 1px #f0f0f4, 0 10px 30px rgba(0,0,0,0.5); }
+  .sh-bg-thumb canvas, .sh-bg-thumb img, .sh-bg-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .sh-bg-thumb .sh-bg-mono { position: absolute; inset: 0; display: grid; place-items: center; font-size: 24px; color: rgba(255,255,255,0.14); letter-spacing: 4px; }
+  .sh-bg-name { display: block; margin-top: 7px; font-size: 10px; line-height: 1.35; color: #8d8d97; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sh-bg-card.sel .sh-bg-name { color: #f0f0f4; }
+  .sh-bg-kind { display: block; font-size: 8px; color: #50505a; margin-top: 2px; letter-spacing: .8px; text-transform: uppercase; }
+  .sh-bg-add .sh-bg-thumb { display: grid; place-items: center; border-style: dashed; border-color: #303038; background: #0b0b0e; }
+  .sh-bg-add .sh-bg-thumb span { font-size: 26px; font-weight: 300; color: #777; }
+  .sh-bg-add:hover .sh-bg-thumb { border-color: #6a6a75; }
+  .sh-bg-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+
+  /* Background settings */
+  .sh-mode-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+  .sh-mode-name { font-size: 14px; color: #f0f0f4; font-weight: 600; }
+  .sh-mode-type { font-size: 9px; letter-spacing: 1.2px; text-transform: uppercase; color: #5f5f69; margin-top: 3px; }
+  .sh-colors { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 7px; margin-top: 10px; }
+  .sh-color-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 9px; background: #0b0b0e; border: 1px solid #1c1c21; border-radius: 9px; font-size: 10px; color: #a9a9b3; }
+  .sh-presets { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 10px; }
+  .sh-preset { height: 26px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.12); cursor: pointer; }
+  .sh-preset:hover { border-color: #fff; }
+  .sh-custom-hint { font-size: 10px; color: #666670; line-height: 1.55; margin-top: 9px; }
+  .sh-we-props { display: flex !important; flex-direction: column; gap: 9px; max-height: 380px; overflow-y: auto; padding: 4px 2px 4px 0; margin-top: 12px; }
+  .sh-we-props .we-prop-name { font-size: 10.5px; color: #b9b9c4; }
+  .sh-we-props .we-prop-section > .we-prop-name { color: #f0f0f4; }
+  .sh-we-props .we-prop .slider-generic { background: #2a2a31; }
+  .sh-we-props .we-prop .slider-generic::-webkit-slider-thumb { background: #ededf0; }
+  .sh-we-props .we-prop-select, .sh-we-props .we-prop-text { background: #0b0b0e; border-color: #27272e; color: #d6d6dc; font-size: 10.5px; padding: 5px 7px; }
+  .sh-we-props .we-prop-color { height: 22px; border-color: #303038; }
+  .sh-we-props .we-props-empty { font-size: 10px; color: #666670; }
+  .sh-we-preview { width: 100%; max-height: 220px; object-fit: cover; border-radius: 10px; border: 1px solid #202026; display: block; margin-top: 12px; }
+  .sh-we-empty { border: 1px dashed #2a2a31; border-radius: 12px; padding: 22px; text-align: center; font-size: 10.5px; color: #666670; line-height: 1.6; }
+  .sh-we-empty b { color: #b9b9c4; font-weight: 500; }
+
+  /* Style cards for windows */
+  .sh-style-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+  .sh-style { background: #0d0d10; border: 1px solid #202026; border-radius: 12px; padding: 10px; cursor: pointer; text-align: left; font-family: inherit; }
+  .sh-style:hover { border-color: #3c3c45; }
+  .sh-style.sel { border-color: #e8e8ec; box-shadow: 0 0 0 1px #e8e8ec; }
+  .sh-style-preview { display: block; height: 62px; border-radius: 8px; background: #141419; position: relative; overflow: hidden; margin-bottom: 8px; }
+  .sh-style-preview .sp-win { position: absolute; left: 12px; top: 10px; width: calc(100% - 24px); height: calc(100% - 20px); border-radius: 8px; background: #1b1b20; border: 1px solid #2c2c33; }
+  .sh-style-preview .sp-bar { height: 12px; border-bottom: 1px solid #2c2c33; display: flex; align-items: center; padding-left: 5px; }
+  .sh-style-preview .sp-dot { width: 3px; height: 3px; border-radius: 50%; background: #666; }
+  .sh-style-label { font-size: 10.5px; color: #c4c4cc; display: block; }
+  .sh-style-desc { font-size: 8.5px; color: #5c5c66; margin-top: 2px; display: block; line-height: 1.4; }
+  .sh-style[data-style="terminal"] .sp-win { border-radius: 1px; background: #05130b; border-color: #1d5a36; }
+  .sh-style[data-style="terminal"] .sp-bar { border-color: #1d5a36; }
+  .sh-style[data-style="terminal"] .sp-dot { background: #5cff9e; }
+  .sh-style[data-style="liquid"] .sp-win { border-radius: 12px; background: linear-gradient(145deg, rgba(255,255,255,.22), rgba(255,255,255,.04)); border-color: rgba(255,255,255,.28); }
+  .sh-style[data-style="material"] .sp-win { border-radius: 10px; background: linear-gradient(160deg, #5a4d80, #1a1726); border-color: #4a4066; }
+  .sh-style[data-style="minimal"] .sp-win { border-radius: 4px; background: rgba(20,20,24,.8); border-color: #303038; }
+  .sh-preview-stage { margin-top: 12px; height: 150px; border-radius: 12px; border: 1px solid #202026; background: linear-gradient(135deg, #15151b, #0b0b0e); position: relative; overflow: hidden; }
+  .sh-preview-stage .spv-win { position: absolute; left: 26px; top: 26px; width: 210px; height: 96px; border-radius: 10px; background: rgba(14,14,18,.82); border: 1px solid #2c2c33; box-shadow: 0 16px 40px rgba(0,0,0,.6); overflow: hidden; }
+  .sh-preview-stage .spv-bar { height: 20px; background: rgba(24,24,30,.8); border-bottom: 1px solid #2a2a31; display: flex; align-items: center; gap: 5px; padding: 0 7px; }
+  .sh-preview-stage .spv-bar i { width: 5px; height: 5px; border-radius: 50%; background: #777; }
+  .sh-preview-stage .spv-lines { padding: 9px 10px; }
+  .sh-preview-stage .spv-lines i { display: block; height: 3px; border-radius: 2px; background: rgba(255,255,255,.13); margin-bottom: 5px; }
+  .sh-preview-stage .spv-lines i:nth-child(1) { width: 60%; }
+  .sh-preview-stage .spv-lines i:nth-child(2) { width: 84%; }
+  .sh-preview-stage .spv-lines i:nth-child(3) { width: 42%; }
+  .sh-preview-stage .spv-win.nochrome .spv-bar { display: none; }
+  .sh-preview-stage .spv-win.noborder { border-color: transparent; }
+
+  /* Editor page */
+  .sh-editor-hero { position: relative; overflow: hidden; border-radius: 16px; border: 1px solid #202026; background: linear-gradient(135deg, #141419, #0a0a0d); padding: 26px; }
+  .sh-editor-hero .sh-h1 { margin-bottom: 6px; }
+  .sh-editor-hero .sh-sub { margin-bottom: 18px; }
+  .sh-editor-demo { position: absolute; right: 22px; top: 22px; bottom: 22px; width: 220px; border-radius: 10px; border: 1px dashed #33333c; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 6px; padding: 8px; opacity: .8; }
+  .sh-editor-demo span { border-radius: 5px; background: #1b1b22; border: 1px solid #2a2a33; }
+  .sh-editor-demo span:nth-child(1) { grid-row: span 2; }
+  .sh-kbd { display: inline-block; border: 1px solid #33333c; border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; font-size: 9px; color: #aaa; background: #151519; }
+  .sh-empty-tip { padding: 24px; border: 1px dashed #2a2a31; border-radius: 12px; font-size: 10.5px; color: #666670; line-height: 1.65; }
+  .sh-toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(10px); background: #f0f0f4; color: #0a0a0c; border-radius: 9px; padding: 8px 14px; font: 10.5px 'JetBrains Mono', Consolas, monospace; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 12000; max-width: 80vw; word-break: break-all; text-align: center; line-height: 1.45; }
+  .sh-toast.show { opacity: 1; transform: translateX(-50%); }
+  .sh-modal-backdrop { position: fixed; inset: 0; z-index: 11000; background: rgba(0,0,0,.62); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; }
+  .sh-modal { width: 420px; max-width: calc(100vw - 48px); background: #101014; border: 1px solid #292930; border-radius: 15px; padding: 18px 19px; box-shadow: 0 40px 120px rgba(0,0,0,.8); }
+  .sh-modal h3 { font-size: 13px; color: #f0f0f4; font-weight: 600; margin-bottom: 5px; }
+  .sh-modal p { font-size: 10px; color: #6b6b75; line-height: 1.55; margin-bottom: 14px; }
+  .sh-modal-list { display: flex; flex-direction: column; gap: 7px; }
+  .sh-modal-choice { display: flex; align-items: center; gap: 11px; text-align: left; background: #0b0b0e; border: 1px solid #212127; border-radius: 10px; padding: 11px 12px; cursor: pointer; font-family: inherit; }
+  .sh-modal-choice:hover { border-color: #4a4a55; background: #121216; }
+  .sh-modal-choice .mc-ico { width: 30px; height: 30px; border-radius: 8px; background: #18181e; display: grid; place-items: center; font-size: 14px; flex: none; }
+  .sh-modal-choice .mc-t { font-size: 11px; color: #dedee4; display: block; }
+  .sh-modal-choice .mc-d { font-size: 9px; color: #62626c; margin-top: 2px; display: block; }
+  .sh-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 15px; }
+
+  /* ==== Carousel: visible names + live/iframe previews for every kind ==== */
+  .sh-bg-name { color: #c9cad6; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 28px; line-height: 1.3; font-size: 10.5px; }
+  .sh-bg-card.sel .sh-bg-name { color: #fff; }
+  .sh-bg-kind { color: #636574; }
+  .sh-bg-thumb iframe { width: 100%; height: 100%; border: 0; display: block; pointer-events: none; background: #0a0c12; }
+  .sh-bg-thumb canvas.sh-mini { width: 100%; height: 100%; display: block; }
+  .sh-bg-thumb .sh-bg-mono { z-index: 0; }
+  .sh-bg-thumb img, .sh-bg-thumb video { position: absolute; inset: 0; z-index: 1; }
+
+  /* ==== Settings-of-settings + configs + windows preview ==== */
+  #shRoot { --sh-accent: #8b7cff; --sh-accent-ink: #ffffff; }
+  .sh-nav.active { background: color-mix(in srgb, var(--sh-accent) 16%, #151519); border-color: color-mix(in srgb, var(--sh-accent) 40%, #24242a); }
+  .sh-btn.primary { background: var(--sh-accent); border-color: var(--sh-accent); color: var(--sh-accent-ink, #0a0a0c); }
+  .sh-btn.primary:hover { background: color-mix(in srgb, var(--sh-accent) 86%, #fff); }
+  .sh-switch.on { background: var(--sh-accent); border-color: var(--sh-accent); }
+  .sh-switch.on::after { background: var(--sh-accent-ink, #0a0a0c); }
+  .sh-range::-webkit-slider-thumb { background: var(--sh-accent); }
+  .sh-input:focus, .sh-select:focus { border-color: var(--sh-accent); }
+  .sh-bg-card.sel .sh-bg-thumb { border-color: var(--sh-accent); box-shadow: 0 0 0 1px var(--sh-accent), 0 10px 30px rgba(0,0,0,0.5); }
+  .sh-style.sel { border-color: var(--sh-accent); box-shadow: 0 0 0 1px var(--sh-accent); }
+  .sh-choice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+  .sh-choice { background: #111218; border: 1px solid #23242c; border-radius: 12px; padding: 12px; text-align: left; cursor: pointer; color: #cfd0d8; font-family: inherit; }
+  .sh-choice:hover { border-color: #4a4a55; }
+  .sh-choice.sel { border-color: var(--sh-accent); box-shadow: 0 0 0 1px var(--sh-accent); }
+  .sh-choice-t { display: block; font-size: 11px; color: #eef0f6; font-weight: 600; }
+  .sh-choice-d { display: block; font-size: 9px; color: #7b7e8e; margin-top: 3px; line-height: 1.4; }
+  .sh-choice.sel .sh-choice-t { color: #fff; }
+   .sh-look-prev { display: block; height: 46px; border-radius: 8px; margin-bottom: 9px; position: relative; overflow: hidden; border: 1px solid #2a2c36; }
+  .sh-look-prev[data-look="glass"] { background: radial-gradient(120% 120% at 80% 0%, color-mix(in srgb, var(--sh-accent) 55%, transparent), transparent 60%), linear-gradient(140deg, #1a1c28, #0a0b10); }
+  .sh-look-prev[data-look="glass"]::after { content: ''; position: absolute; left: 10px; right: 10px; top: 10px; bottom: 10px; border-radius: 7px; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.22); backdrop-filter: blur(6px); }
+  .sh-look-prev[data-look="flat"] { background: #0d0e13; }
+  .sh-look-prev[data-look="flat"]::after { content: ''; position: absolute; left: 10px; right: 10px; top: 10px; bottom: 10px; border-radius: 5px; background: #171920; border: 1px solid #2b2d38; }
+  .sh-look-prev[data-look="contrast"] { background: #000; }
+  .sh-look-prev[data-look="contrast"]::after { content: ''; position: absolute; left: 10px; right: 10px; top: 10px; bottom: 10px; border-radius: 5px; background: #0a0a0d; border: 1.5px solid var(--sh-accent); box-shadow: 0 0 14px color-mix(in srgb, var(--sh-accent) 45%, transparent); }
+  .sh-seg { display: inline-flex; gap: 4px; background: #101116; border: 1px solid #23242c; border-radius: 9px; padding: 3px; }
+  .sh-seg button { background: none; border: 1px solid transparent; color: #9a9cac; border-radius: 6px; padding: 5px 12px; font: 10.5px 'JetBrains Mono', Consolas, monospace; cursor: pointer; }
+  .sh-seg button:hover { color: #fff; }
+  .sh-seg button.on { background: var(--sh-accent); color: var(--sh-accent-ink, #0a0a0c); font-weight: 600; }
+  .sh-config-list { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+  .sh-config-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; background: #0b0b0f; border: 1px solid #1d1e26; border-radius: 10px; }
+  .sh-config-name { font-size: 11px; color: #e7e8ef; word-break: break-word; }
+  .sh-config-meta { font-size: 9px; color: #6d7080; margin-top: 3px; }
+  .sh-config-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .sh-config-empty { font-size: 10px; color: #6d7080; line-height: 1.5; padding: 6px 0; }
+  .sh-config-save-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  .sh-config-save-row .sh-input { flex: 1; min-width: 170px; }
+  .sh-config-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+
+  /* Windows page: live stage, draggable preview, liquid glass lens, tuning */
+  .sh-preview-stage { margin-top: 12px; height: 248px; border-radius: 12px; border: 1px solid #202026; position: relative; overflow: hidden; background: radial-gradient(ellipse at 25% 30%, #163440, transparent 50%), radial-gradient(ellipse at 75% 75%, #25214a, transparent 55%), linear-gradient(135deg,#080b13,#111827); user-select: none; }
+  #shStageBg { display: none; }
+  .sh-preview-stage .sh-demo-win { position: absolute; left: 28px; top: 30px; width: 250px; height: 122px; z-index: 2; cursor: grab; transition: box-shadow .18s; }
+  .sh-preview-stage .sh-demo-win.dragging { cursor: grabbing; }
+  .sh-preview-stage .sh-demo-win .win-bar { cursor: grab; }
+  .sh-demo-win.dragging .win-bar { cursor: grabbing; }
+  .sh-demo-win .win-body { align-items: flex-start; justify-content: center; gap: 8px; padding: 14px 16px; }
+  .sh-demo-win .demo-title { font-size: 11px; color: #ddd; letter-spacing: 1px; }
+  .sh-demo-win .demo-lines { display: flex; flex-direction: column; gap: 5px; width: 100%; }
+  .sh-demo-win .demo-lines i { display: block; height: 3px; border-radius: 2px; background: rgba(255,255,255,.14); }
+  .sh-preview-stage .sh-demo-hint { position: absolute; left: 12px; bottom: 8px; z-index: 4; font-size: 9px; color: rgba(255,255,255,.52); pointer-events: none; letter-spacing: .3px; text-shadow: 0 1px 4px rgba(0,0,0,.7); }
+  .sh-lens { display: none !important; }
+  .sh-preview-stage[data-style="liquid"] .sh-demo-win { border-color:rgba(255,255,255,.48); box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 0 28px rgba(120,210,255,.13),0 18px 42px rgba(0,0,0,.48); }
+  .sh-preview-stage[data-style="liquid"] .sh-demo-win .win-bar { background:rgba(255,255,255,.06); }
+  .sh-accent-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .sh-accent-presets { display: flex; gap: 7px; flex-wrap: wrap; }
+  .sh-accent-dot { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; box-shadow: inset 0 0 0 1px rgba(255,255,255,.22); }
+  .sh-accent-dot.sel { border-color: #fff; box-shadow: 0 0 0 2px var(--sh-accent), inset 0 0 0 1px rgba(255,255,255,.3); }
+  .sh-accent-dot:hover { transform: scale(1.08); }
+  .sh-style[data-style="aurora"] .sp-win { border-radius: 10px; background: linear-gradient(140deg, #103c3a, #1b2350 60%, #2c1a3e); border-color: #4fd8c0; }
+  .sh-style[data-style="aurora"] .sp-dot { background: #7fffe0; }
+  .sh-style[data-style="neon"] .sp-win { border-radius: 7px; background: linear-gradient(150deg, #070a14, #121030); border-color: #4de8ff; box-shadow: 0 0 12px rgba(77,232,255,.35); }
+  .sh-style[data-style="neon"] .sp-bar { border-color: rgba(77,232,255,.4); }
+  .sh-style[data-style="neon"] .sp-dot { background: #4de8ff; }
+  .sh-tuning-card { margin-top: 10px; }
+  .sh-tuning-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 2px; }
+  .sh-tuning-head b { font-size: 11px; color: #e4e5ee; font-weight: 600; }
+
+  /* Settings looks */
+  body.sh-look-glass #shRoot { background: radial-gradient(120% 90% at 72% -10%, color-mix(in srgb, var(--sh-accent) 17%, #1a1c27) 0%, #0c0d13 44%, #07070a 100%); }
+  body.sh-look-glass .sh-card { background: color-mix(in srgb, #14151d 80%, transparent); backdrop-filter: blur(14px); border-color: color-mix(in srgb, var(--sh-accent) 15%, #22232c); }
+  body.sh-look-flat #shRoot { background: #0b0c10; }
+  body.sh-look-flat .sh-card { background: #111218; border-color: #24262f; box-shadow: none; }
+  body.sh-look-flat .sh-btn, body.sh-look-flat .sh-select, body.sh-look-flat .sh-input { border-radius: 5px; }
+  body.sh-look-contrast #shRoot { background: #000; }
+  body.sh-look-contrast .sh-card { background: #09090c; border-color: #3b3d4a; }
+  body.sh-look-contrast .sh-h1 { color: #fff; }
+  body.sh-look-contrast .sh-row-label { color: #f0f1f7; }
+  body.sh-look-contrast .sh-row-hint { color: #a9adc0; }
+  body.sh-look-contrast .sh-sub { color: #b3b7c8; }
+  body.sh-look-contrast .sh-nav { color: #c7cad8; }
+  body.sh-look-contrast .sh-nav.active { background: color-mix(in srgb, var(--sh-accent) 24%, #111219); border-color: var(--sh-accent); color: #fff; }
+  body.sh-look-contrast .sh-bg-kind { color: #9da1b5; }
+  body.sh-look-contrast .sh-custom-hint, body.sh-look-contrast .sh-row-value { color: #b3b7c8; }
+
+  /* Light theme overrides (settings window) */
+  body.sh-theme-light #shRoot { background: radial-gradient(120% 90% at 72% -10%, #ffffff 0%, #eef0f7 42%, #e4e8f2 100%); color: #262a39; }
+  body.sh-theme-light .sh-titlebar { border-bottom-color: #d9dce7; }
+  body.sh-theme-light .sh-titlebar .sh-brand { color: #1b1e28; }
+  body.sh-theme-light .sh-brand .sh-mark { background: linear-gradient(145deg, #2a2f45, #6a7391); color: #fff; }
+  body.sh-theme-light .sh-winbtns button { color: #5b6070; }
+  body.sh-theme-light .sh-winbtns button:hover { background: #dfe3ee; color: #111; }
+  body.sh-theme-light .sh-winbtns button.sh-close:hover { background: #c94343; color: #fff; }
+  body.sh-theme-light .sh-side { border-right-color: #d9dce7; }
+  body.sh-theme-light .sh-side-label { color: #8c92a5; }
+  body.sh-theme-light .sh-side-foot { color: #8c92a5; }
+  body.sh-theme-light .sh-nav { color: #565c70; }
+  body.sh-theme-light .sh-nav:hover { background: #dfe3ee; color: #1b1e28; }
+  body.sh-theme-light .sh-nav.active { background: color-mix(in srgb, var(--sh-accent) 14%, #ffffff); border-color: color-mix(in srgb, var(--sh-accent) 42%, #cfd4e2); color: #111; }
+  body.sh-theme-light .sh-content { scrollbar-color: #c3c8d8 transparent; }
+  body.sh-theme-light .sh-content::-webkit-scrollbar-thumb { background: #c3c8d8; }
+  body.sh-theme-light .sh-h1 { color: #141722; }
+  body.sh-theme-light .sh-sub { color: #5d6377; }
+  body.sh-theme-light .sh-h2 { color: #7c8398; }
+  body.sh-theme-light .sh-card { background: #ffffff; border-color: #dde1ec; box-shadow: 0 8px 26px rgba(30,40,80,.06); }
+  body.sh-theme-light .sh-row + .sh-row { border-top-color: #eceff6; }
+  body.sh-theme-light .sh-row-label { color: #2c3142; }
+  body.sh-theme-light .sh-row-hint { color: #7a8196; }
+  body.sh-theme-light .sh-row-value { color: #5d6377; }
+  body.sh-theme-light .sh-select, body.sh-theme-light .sh-input { background: #f5f7fc; color: #1c2030; border-color: #cfd4e2; }
+  body.sh-theme-light .sh-btn { background: #f3f5fb; border-color: #cfd4e2; color: #262b3c; }
+  body.sh-theme-light .sh-btn:hover { border-color: #9aa3be; color: #000; }
+  body.sh-theme-light .sh-btn.primary { background: var(--sh-accent); border-color: var(--sh-accent); color: var(--sh-accent-ink); }
+  body.sh-theme-light .sh-btn.danger { border-color: #e3b4b4; color: #b33a3a; }
+  body.sh-theme-light .sh-range { background: #cfd4e2; }
+  body.sh-theme-light .sh-switch { background: #d5daea; border-color: #c3c9da; }
+  body.sh-theme-light .sh-switch::after { background: #fff; }
+  body.sh-theme-light .sh-switch.on { background: var(--sh-accent); border-color: var(--sh-accent); }
+  body.sh-theme-light .sh-switch.on::after { background: var(--sh-accent-ink); }
+  body.sh-theme-light .sh-swatch { border-color: #b9c0d3; }
+  body.sh-theme-light .sh-accent-dot.sel { border-color: #1c2030; }
+  body.sh-theme-light .sh-editor-hero .sh-sub { color: #5d6377; }
+  body.sh-theme-light .sh-bg-thumb { border-color: #d5daea; background: #e9edf6; }
+  body.sh-theme-light .sh-bg-card.sel .sh-bg-thumb { border-color: var(--sh-accent); box-shadow: 0 0 0 1px var(--sh-accent), 0 10px 26px rgba(40,50,90,.16); }
+  body.sh-theme-light .sh-bg-name { color: #4e556a; }
+  body.sh-theme-light .sh-bg-card.sel .sh-bg-name { color: #141722; }
+  body.sh-theme-light .sh-bg-kind { color: #8a90a4; }
+  body.sh-theme-light .sh-bg-add .sh-bg-thumb { background: #f4f6fb; border-color: #c9cfdf; }
+  body.sh-theme-light .sh-mode-name { color: #141722; }
+  body.sh-theme-light .sh-mode-type { color: #7c8398; }
+  body.sh-theme-light .sh-color-row { background: #f6f8fc; border-color: #e1e5f0; color: #3a4054; }
+  body.sh-theme-light .sh-custom-hint, body.sh-theme-light .sh-empty-tip, body.sh-theme-light .sh-we-empty { color: #6e758a; }
+  body.sh-theme-light .sh-empty-tip, body.sh-theme-light .sh-we-empty { border-color: #cfd4e2; }
+  body.sh-theme-light .sh-empty-tip b, body.sh-theme-light .sh-we-empty b { color: #262b3c; }
+  body.sh-theme-light .sh-we-props .we-prop-name { color: #2c3142; }
+  body.sh-theme-light .sh-we-props .we-prop-val { color: #6e758a; }
+  body.sh-theme-light .sh-we-props .we-prop-select, body.sh-theme-light .sh-we-props .we-prop-text { background: #f5f7fc; border-color: #cfd4e2; color: #1c2030; }
+  body.sh-theme-light .sh-we-props .we-prop-color { border-color: #cfd4e2; }
+  body.sh-theme-light .sh-we-props .we-prop .slider-generic { background: #cfd4e2; }
+  body.sh-theme-light .sh-style { background: #fff; border-color: #dde1ec; }
+  body.sh-theme-light .sh-style:hover { border-color: #aab2c9; }
+  body.sh-theme-light .sh-style-label { color: #222738; }
+  body.sh-theme-light .sh-style-desc { color: #7a8196; }
+  body.sh-theme-light .sh-style-preview { background: #e8ecf5; }
+  body.sh-theme-light .sh-preview-stage { border-color: #dde1ec; background: #dfe4f0; }
+  body.sh-theme-light .sh-editor-hero { background: linear-gradient(135deg, #fff, #eef1f8); border-color: #dde1ec; }
+  body.sh-theme-light .sh-editor-demo span { background: #eef1f8; border-color: #d5daea; }
+  body.sh-theme-light .sh-kbd { background: #f3f5fb; border-color: #cfd4e2; color: #4e556a; }
+  body.sh-theme-light .sh-choice { background: #fff; border-color: #dde1ec; }
+  body.sh-theme-light .sh-choice:hover { border-color: #aab2c9; }
+  body.sh-theme-light .sh-choice-t { color: #1b1e28; }
+  body.sh-theme-light .sh-choice-d { color: #7a8196; }
+  body.sh-theme-light .sh-choice.sel .sh-choice-t { color: #111; }
+  body.sh-theme-light .sh-seg { background: #f3f5fb; border-color: #d5daea; }
+  body.sh-theme-light .sh-seg button { color: #5d6377; }
+  body.sh-theme-light .sh-seg button:hover { color: #111; }
+  body.sh-theme-light .sh-config-item { background: #f7f9fd; border-color: #e0e4ef; }
+  body.sh-theme-light .sh-config-name { color: #1c2030; }
+  body.sh-theme-light .sh-config-meta, body.sh-theme-light .sh-config-empty { color: #7a8196; }
+  body.sh-theme-light .sh-tuning-head b { color: #1c2030; }
+  body.sh-theme-light .sh-modal { background: #fff; border-color: #d5daea; }
+  body.sh-theme-light .sh-modal h3 { color: #141722; }
+  body.sh-theme-light .sh-modal p { color: #5d6377; }
+  body.sh-theme-light .sh-modal-choice { background: #f6f8fc; border-color: #e1e5f0; }
+  body.sh-theme-light .sh-modal-choice:hover { border-color: #aab2c9; background: #eef1f8; }
+  body.sh-theme-light .sh-modal-choice .mc-ico { background: #e7ebf5; }
+  body.sh-theme-light .sh-modal-choice .mc-t { color: #1c2030; }
+  body.sh-theme-light .sh-modal-choice .mc-d { color: #7a8196; }
 </style>
 </head>
 <body class="">
@@ -213,6 +627,7 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
      scene is selected but cannot be rendered. -->
 <div id="weScene" style="position:fixed;inset:0;width:100%;height:100%;display:none;z-index:0;overflow:hidden;pointer-events:none;background:#040509;">
   <video id="weVideo" playsinline muted loop preload="auto" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;background:#000;"></video>
+  <iframe id="weWebFrame" title="" scrolling="no" allow="autoplay" style="position:absolute;inset:0;width:100%;height:100%;border:0;display:none;background:#000;pointer-events:none;"></iframe>
   <img id="wePreviewImg" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:2;pointer-events:none;">
   <div id="weSceneMsg" style="position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:40px;font:13px/1.6 Consolas,monospace;color:#9db8d0;white-space:pre-wrap;"></div>
 </div>
@@ -220,7 +635,22 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
 <!-- Diagnostics — shown only if something is wrong -->
 <div id="diag" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.9);color:#8fff9a;border:1px solid #2a2a2a;padding:20px 30px;font-family:Consolas,monospace;font-size:13px;z-index:9999;display:none;max-width:90%;white-space:pre-wrap;text-align:center;"></div>
 
+<svg id="mergeCanvas" aria-hidden="true"><g id="mergeLinks"></g></svg>
 <div id="windows"></div>
+
+<!-- Floating editor chrome: visible only while the desktop is in edit mode. -->
+<div id="editPanel">
+  <span class="ep-dot"></span>
+  <span class="ep-title">Редактор рабочего стола</span>
+  <span class="ep-hint">Перетаскивайте окна за заголовок, меняйте размер за углы. Сетка прилипания включена.</span>
+  <button id="editAutoBtn" title="Расставить окна ровной сеткой">Auto</button>
+  <span id="editSnapChip">snap · on</span>
+  <button class="ep-cancel" id="editCancelBtn">Отмена</button>
+  <button class="ep-save" id="editSaveBtn">Сохранить</button>
+</div>
+
+<!-- Control center root (index.html#settings). Built entirely by JS. -->
+<div id="shRoot"></div>
 
 <div id="ctxMenu">
   <button class="ctx-item" data-type="clock"><span class="ico">⏱</span> Clock + Date</button>
@@ -235,6 +665,10 @@ console.log('[tauri] Tauri wrappers loaded. Waiting for __TAURI_INTERNALS__ from
 </div>
 
 <script>
+// The control center is the SAME page opened by the tray in a second webview
+// (index.html#settings). It reuses the background engine/preview helpers, but
+// must not start the desktop renderer, create windows or push interactive rects.
+const SETTINGS_MODE = location.hash === '#settings';
 // === Tauri API diagnostics ===
 (function diag() {
   const log = (msg) => console.log('[diag] ' + msg);
@@ -381,6 +815,30 @@ let snapEnabled = true;
 // Window background color and visibility (Settings → "Window color" + "Color visibility"):
 // previously the window background was always gray rgba(8,8,8,0.82) and never changed
 let winColor = '#080808', winTint = 82;
+// Window appearance (control center → Windows). The style is a CSS class on
+// every .win; the two toggles remove the title bar / the outer border.
+let windowStyle = 'classic';      // classic | terminal | liquid | material | minimal | aurora | neon
+let windowChrome = true;          // show the top title bar
+let windowBorder = true;          // show the outer border
+let liquidMerge = false;          // fuse touching windows into one liquid blob
+// Per-style tuning: corner radius (px) and accent glow (0..100).
+const SH_STYLE_DEFAULTS = {
+  classic: { radius: 10, glow: 0 },
+  terminal: { radius: 2, glow: 0 },
+  liquid: { radius: 22, glow: 0 },
+  material: { radius: 18, glow: 0 },
+  minimal: { radius: 6, glow: 0 },
+  aurora: { radius: 20, glow: 45 },
+  neon: { radius: 14, glow: 65 },
+};
+let styleTuning = JSON.parse(JSON.stringify(SH_STYLE_DEFAULTS));
+let liquidLens = { width: 240, height: 160, radius: 80, refraction: 28, bezel: 0.6, curvature: 4, chroma: 0.15, blur: 0, specular: 0.5 };
+// Settings window appearance + language (saved in settings.json so exported
+// configs and backups carry them too).
+let settingsAccent = '#8b7cff';
+let settingsLook = 'glass';       // glass | flat | contrast
+let uiLang = 'ru';                // ru | en
+let uiTheme = 'dark';             // dark | light
 let loop2dRunning = false, smokeRunning = false;
 
 // --- WALLPAPER QUALITY (global + per-mode override from the background window) ---
@@ -619,6 +1077,7 @@ let weHostReady = false;
 let weHostLoading = null;
 let wePendingMount = false;
 let weMountToken = 0;
+let wePropsRemountTimer = 0;
 let wePrevMode = 'smoke';
 let wePreviewUrl = null;
 let wePreviewSig = '';
@@ -651,6 +1110,37 @@ function weSceneIsVideo(scene) {
   return !!(scene && scene.sceneType === 'video' && scene.videoPath);
 }
 
+/* WE "web" wallpapers: project.json type "web" + an HTML page (+ assets).
+   The page is rendered in a plain iframe from the wallpaper folder. */
+function weSceneIsWeb(scene) {
+  scene = scene || currentWeScene();
+  return !!(scene && scene.sceneType === 'web' && scene.webPath);
+}
+
+function releaseWeWeb() {
+  const wf = document.getElementById('weWebFrame');
+  if (!wf) return;
+  wf.style.display = 'none';
+  try { wf.src = 'about:blank'; } catch (e) {}
+  delete wf.dataset.sig;
+}
+
+function applyWeWeb() {
+  const scene = currentWeScene();
+  const wf = document.getElementById('weWebFrame');
+  if (!wf || !weSceneIsWeb(scene)) return;
+  if (weHostFrame) weHostFrame.style.display = 'none';
+  const v = document.getElementById('weVideo');
+  if (v) v.style.display = 'none';
+  if (wf.dataset.sig !== scene.webPath) {
+    wf.dataset.sig = scene.webPath;
+    wf.src = assetUrl(scene.webPath);
+  }
+  wf.style.display = 'block';
+  weSceneHideMessage();
+  weSceneSetStatus(scene.title || scene.name);
+}
+
 function releaseWeVideo() {
   const v = document.getElementById('weVideo');
   if (!v) return;
@@ -681,6 +1171,8 @@ function applyWeVideo() {
     try { weHostFrame.contentWindow.postMessage({ source: 'windpaper', type: 'destroy' }, '*'); } catch (e) {}
     weHostFrame.style.display = 'none';
   }
+  const wf0 = document.getElementById('weWebFrame');
+  if (wf0 && wf0.style.display !== 'none') releaseWeWeb();
   const path = scene.videoPath;
   if (v.dataset.sig !== path) {
     v.dataset.sig = path;
@@ -690,13 +1182,8 @@ function applyWeVideo() {
       v.removeEventListener('error', onErr);
       weSceneFailed('Cannot play video: ' + path);
     });
-    // Keep the static preview on top until the first decoded frame is ready:
-    // the video element is black before that.
-    weShowPreview();
-    v.addEventListener('playing', function onPlaying() {
-      v.removeEventListener('playing', onPlaying);
-      weHidePreview();
-    });
+    // No preview overlay for video wallpapers: it would flash the preview GIF
+    // on the desktop before the first decoded video frame.
   }
   v.style.display = 'block';
   weSceneHideMessage();
@@ -708,6 +1195,7 @@ function applyWeVideo() {
 function asArrayBuffer(v) {
   if (v instanceof ArrayBuffer) return v;
   if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+  if (Array.isArray(v)) return new Uint8Array(v).buffer;
   return null;
 }
 
@@ -725,13 +1213,16 @@ function weSceneShowMessage(text) {
 function weSceneHideMessage() {
   const msg = document.getElementById('weSceneMsg');
   if (msg) msg.style.display = 'none';
-  if (weHostFrame) weHostFrame.style.display = weSceneIsVideo() ? 'none' : 'block';
+  if (weHostFrame) weHostFrame.style.display = (weSceneIsVideo() || weSceneIsWeb()) ? 'none' : 'block';
 }
 
 /* Static preview shown on top of the black iframe while a scene.pkg/zip is
    being mounted. Scene mounting can take several seconds; without this the
    wallpaper flashes black (or the previous smoke frame) every time. */
 function weShowPreview() {
+  // On the actual desktop wallpaper the preview GIF must never be shown: it
+  // plays before the scene/video mounts, which looks like a wrong wallpaper.
+  if (window.__wpWallpaperMode === true) return;
   const img = document.getElementById('wePreviewImg');
   if (!img) return;
   const scene = currentWeScene();
@@ -792,7 +1283,10 @@ function weSceneQualityConfig() {
    `[1,2].includes(c.value)`), so they are parsed here instead of being passed
    to eval/Function — a downloaded wallpaper must never execute code in the
    app window. */
-const WE_SCENE_PROP_TYPES = new Set(['bool', 'slider', 'color', 'combo', 'textinput']);
+// Same editable set as the renderer's property handler. `scenetexture` and
+// `usershortcut` are plain strings (texture path / shortcut binding); `text`
+// entries are editor labels and are not user controls.
+const WE_SCENE_PROP_TYPES = new Set(['bool', 'slider', 'color', 'combo', 'textinput', 'scenetexture', 'usershortcut']);
 const WE_SCENE_PROP_LABELS = {
   ui_browse_playlist_modal_settings_transition_circular: 'Corner radius',
   ui_browse_properties_scheme_color: 'Scheme color',
@@ -1153,20 +1647,44 @@ function weProjectWithProps(project, values) {
   });
 }
 
+function weColorToVec3(value) {
+  if (Array.isArray(value)) return value.slice(0, 3).map((v) => Number(v) || 0).join(' ');
+  const raw = String(value == null ? '' : value).trim();
+  // Accept "#rrggbb" / "rrggbb" (color picker values) as well as "r g b".
+  const hex = raw.match(/^#?([0-9a-f]{6})$/i);
+  if (hex) {
+    const n = parseInt(hex[1], 16);
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255].join(' ');
+  }
+  const parts = raw.split(/[\s,]+/).filter(Boolean).map(Number);
+  if (parts.length >= 3 && parts.slice(0, 3).every(Number.isFinite)) {
+    return parts.slice(0, 3).map((v) => Math.max(0, Math.min(1, v))).join(' ');
+  }
+  return raw;
+}
+
 function normalizeWeScenePropValue(def, value) {
   const type = def && def.type;
   if (type === 'bool') return value === true || value === 'true' || value === 1 || value === '1';
   if (type === 'slider') {
     const n = Number(value);
-    return Number.isFinite(n) ? n : (def && Number(def.value)) || 0;
+    if (!Number.isFinite(n)) return (def && Number(def.value)) || 0;
+    const min = Number(def && def.min);
+    const max = Number(def && def.max);
+    let out = n;
+    if (Number.isFinite(min) && out < min) out = min;
+    if (Number.isFinite(max) && out > max) out = max;
+    return out;
   }
   if (type === 'color') {
-    if (Array.isArray(value)) return value.slice(0, 3).map((v) => Number(v) || 0).join(' ');
-    return String(value == null ? '' : value).trim();
+    return weColorToVec3(value);
   }
   if (type === 'combo') {
     const opts = def && def.options;
-    const values = Array.isArray(opts) ? opts.map((o) => o && typeof o === 'object' ? o.value : o) : [];
+    const arr = Array.isArray(opts)
+      ? opts
+      : (opts && typeof opts === 'object' ? Object.entries(opts).map(([k, v]) => (v && typeof v === 'object' ? Object.assign({ value: k }, v) : { value: k, label: v })) : []);
+    const values = arr.map((o) => o && typeof o === 'object' ? o.value : o);
     const numeric = values.length > 0 && values.every((v) => /^-?\d+$/.test(String(v).trim()));
     if (numeric) {
       const n = Number(value);
@@ -1178,9 +1696,12 @@ function normalizeWeScenePropValue(def, value) {
 }
 
 function weVec3ToHex(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  const hex = raw.match(/^#?([0-9a-f]{6})$/i);
+  if (hex) return '#' + hex[1].toUpperCase();
   const parts = Array.isArray(value)
     ? value
-    : String(value == null ? '' : value).trim().split(/\s+/).map(Number);
+    : raw.split(/[\s,]+/).filter(Boolean).map(Number);
   const r = Math.max(0, Math.min(1, Number(parts[0]) || 0));
   const g = Math.max(0, Math.min(1, Number(parts[1]) || 0));
   const b = Math.max(0, Math.min(1, Number(parts[2]) || 0));
@@ -1310,8 +1831,10 @@ function weRenderSceneSettings(container, scene, meta, onChange) {
       const hex = weVec3ToHex(value);
       sw.style.background = hex;
       val.textContent = hex;
+      let currentHex = hex;
       sw.addEventListener('click', () => {
-        openColorPicker(sw, hex, (nextHex) => {
+        openColorPicker(sw, currentHex, (nextHex) => {
+          currentHex = nextHex;
           sw.style.background = nextHex;
           val.textContent = nextHex;
           onChange(key, hexToVec3(nextHex).join(' '), false);
@@ -1321,28 +1844,61 @@ function weRenderSceneSettings(container, scene, meta, onChange) {
     } else if (def.type === 'combo') {
       const sel = document.createElement('select');
       sel.className = 'we-prop-select';
-      const optsRaw = Array.isArray(def.options) ? def.options : [];
+      const optsRaw = Array.isArray(def.options)
+        ? def.options
+        : (def.options && typeof def.options === 'object'
+          ? Object.entries(def.options).map(([k, v]) => (v && typeof v === 'object' ? Object.assign({ value: k }, v) : { value: k, label: v }))
+          : []);
       const wanted = String(value);
       let found = false;
+      let selLabel = '';
       for (const opt of optsRaw) {
         const optValue = opt && typeof opt === 'object' ? opt.value : opt;
         const option = document.createElement('option');
         option.value = String(optValue);
         option.textContent = wePropOptionLabel(opt, meta.loc);
-        if (String(optValue) === wanted) found = true;
+        if (String(optValue) === wanted) { found = true; selLabel = option.textContent; }
         sel.appendChild(option);
       }
-      if (!found && optsRaw.length) sel.value = String(optsRaw[0] && typeof optsRaw[0] === 'object' ? optsRaw[0].value : optsRaw[0]);
-      else sel.value = wanted;
-      val.textContent = '';
+      if (!found && optsRaw.length) {
+        const first = optsRaw[0];
+        sel.value = String(first && typeof first === 'object' ? first.value : first);
+      } else sel.value = wanted;
+      val.textContent = selLabel;
       sel.addEventListener('change', () => onChange(key, sel.value, true));
       row.appendChild(sel);
-    } else if (def.type === 'textinput') {
+    } else if (def.type === 'textinput' || def.type === 'scenetexture') {
       const input = document.createElement('input');
       input.type = 'text';
       input.className = 'we-prop-text';
       input.value = String(value == null ? '' : value);
       val.textContent = '';
+      input.addEventListener('change', () => onChange(key, input.value, true));
+      row.appendChild(input);
+    } else if (def.type === 'usershortcut') {
+      // Shortcut binding. Value is the key/combo name (empty = unbound).
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'we-prop-text';
+      input.placeholder = 'key';
+      input.value = String(value == null ? '' : value);
+      val.textContent = '';
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Tab') return;
+        ev.preventDefault();
+        if (ev.key === 'Backspace' || ev.key === 'Delete') { input.value = ''; onChange(key, '', true); return; }
+        const parts = [];
+        if (ev.ctrlKey) parts.push('ctrl');
+        if (ev.altKey) parts.push('alt');
+        if (ev.shiftKey) parts.push('shift');
+        let k = ev.key;
+        if (k === ' ') k = 'space';
+        if (k.length === 1) k = k.toLowerCase();
+        parts.push(k);
+        input.value = parts.join('+');
+        input.blur();
+        onChange(key, input.value, true);
+      });
       input.addEventListener('change', () => onChange(key, input.value, true));
       row.appendChild(input);
     } else {
@@ -1487,11 +2043,16 @@ function startWeScene() {
   weSceneHideMessage();
   // Show the static preview immediately: creating the host iframe and reading
   // a 10+ MB scene.pkg takes a moment, and the layer is black until then.
-  weShowPreview();
+  // (Disabled on the actual desktop wallpaper: the preview GIF must not play
+  // before the real wallpaper appears.)
+  if (!weSceneIsWeb(scene)) weShowPreview();
   const layer = document.getElementById('weScene');
   if (layer) layer.style.display = 'block';
   applyCanvasVisibility();
   weSceneSetStatus(scene.title || scene.name);
+  if (weSceneIsWeb(scene)) { applyWeWeb(); return; }
+  const wfw = document.getElementById('weWebFrame');
+  if (wfw && wfw.style.display !== 'none') releaseWeWeb();
   mountWeSceneNow();
 }
 
@@ -1501,6 +2062,7 @@ function stopWeScene() {
   wePendingProps = null;
   weMountToken++;
   releaseWeVideo();
+  releaseWeWeb();
   weHidePreview();
   const layer = document.getElementById('weScene');
   if (layer) layer.style.display = 'none';
@@ -1615,6 +2177,7 @@ function addWeEntry(info, preferredName) {
     title: info.title,
     pkgPath: info.pkgPath,
     videoPath: info.videoPath,
+    webPath: info.webPath,
     projectPath: info.projectPath,
     previewPath: info.previewPath,
   };
@@ -2070,6 +2633,9 @@ function startShader() { if (!sgl) { setBgModeFallback('smoke'); return; } apply
 window.__wpPaused = false;
 window.__wpResumeHooks = [];
 window.__wpSetPaused = function (v) {
+  // Occlusion events are for the desktop window only. The control center is a
+  // normal window and must never hide itself when the desktop gets covered.
+  if (SETTINGS_MODE || (typeof EDIT_MODE !== 'undefined' && EDIT_MODE)) return;
   v = !!v;
   if (window.__wpPaused === v) return;
   window.__wpPaused = v;
@@ -2153,7 +2719,10 @@ window.__wpSetPaused = function (v) {
   }
   subscribe();
 })();
-const smokeOk = initSmoke(); if (smokeOk) { resizeSmoke(); applyGlState(); renderSmoke(); } else { bgMode = 'R'; }
+const smokeOk = SETTINGS_MODE ? true : initSmoke();
+if (!SETTINGS_MODE) {
+  if (smokeOk) { resizeSmoke(); applyGlState(); renderSmoke(); } else { bgMode = 'R'; }
+}
 /* Canvas visibility by current bgMode — single source of truth, called
    from setBgMode and from __wpSetPaused(false) (render resume) */
 function applyCanvasVisibility() {
@@ -2308,6 +2877,72 @@ function applyWinStyleTo(elm) {
   elm.style.setProperty('--win-accent-line', winAccentLineCss());
 }
 function applyWinStyle() { document.querySelectorAll('.win').forEach(w => applyWinStyleTo(w)); }
+
+/* ===== Window appearance: style class, chrome toggles, liquid merge ===== */
+let mergeRaf = 0, mergeLast = 0;
+function mergeColor() {
+  const rgb = winRgb();
+  // Keep the liquid merge in a cool glass palette; the old per-color glow
+  // shifted dark window colors toward magenta and looked detached from them.
+  return [Math.round(rgb[0] * .28 + 74), Math.round(rgb[1] * .38 + 174), Math.round(rgb[2] * .44 + 205)];
+}
+function roundRectPath(ctx, x, y, w, h, radius) {
+  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+  ctx.beginPath();
+  if (ctx.roundRect) { ctx.roundRect(x, y, w, h, r); return; }
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function renderMergeLinks() {
+  const svg = document.getElementById('mergeLinks');
+  if (!svg || !liquidMerge || SETTINGS_MODE) return;
+  const boxes = openWindows.filter(w => w.el?.isConnected).map(w => w.el.getBoundingClientRect()).filter(r => r.width > 4 && r.height > 4);
+  const paths = [];
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+    const a = boxes[i], b = boxes[j];
+    const gapX = Math.max(0, a.left - b.right, b.left - a.right);
+    const gapY = Math.max(0, a.top - b.bottom, b.top - a.bottom);
+    const gap = Math.hypot(gapX, gapY);
+    if (gap > 110) continue;
+    const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+    const bx = b.left + b.width / 2, by = b.top + b.height / 2;
+    const dx = bx - ax, dy = by - ay, d = Math.max(1, Math.hypot(dx, dy));
+    const ux = dx / d, uy = dy / d;
+    const sx = ax + ux * Math.min(a.width, a.height) * .35;
+    const sy = ay + uy * Math.min(a.width, a.height) * .35;
+    const ex = bx - ux * Math.min(b.width, b.height) * .35;
+    const ey = by - uy * Math.min(b.width, b.height) * .35;
+    const bend = Math.min(24, gap * .18);
+    const cx = (sx + ex) / 2 - uy * bend, cy = (sy + ey) / 2 + ux * bend;
+    const width = Math.max(10, 34 - gap * .2);
+    paths.push(`<path d="M${sx},${sy} Q${cx},${cy} ${ex},${ey}" fill="none" stroke="rgba(102,199,233,.15)" stroke-width="${width}" stroke-linecap="round"/>` +
+      `<path d="M${sx},${sy} Q${cx},${cy} ${ex},${ey}" fill="none" stroke="rgba(205,244,255,.28)" stroke-width="1.2" stroke-linecap="round"/>`);
+  }
+  svg.innerHTML = paths.join('');
+}
+function startMergeLoop() { mergeRaf = 0; renderMergeLinks(); }
+function stopMergeLoop() { if (mergeRaf) cancelAnimationFrame(mergeRaf); mergeRaf = 0; const links = document.getElementById('mergeLinks'); if (links) links.replaceChildren(); }
+function queueMergeRender() { if (!liquidMerge || mergeRaf) return; mergeRaf = requestAnimationFrame(() => { mergeRaf = 0; renderMergeLinks(); }); }
+function applyWindowAppearance() {
+  const b = document.body;
+  ['terminal', 'liquid', 'material', 'minimal', 'aurora', 'neon'].forEach(s => b.classList.toggle('win-style-' + s, windowStyle === s));
+  b.classList.toggle('win-nochrome', !windowChrome);
+  b.classList.toggle('win-noborder', !windowBorder);
+  b.classList.toggle('liquid-merge', !!liquidMerge);
+  const tuning = styleTuning[windowStyle] || SH_STYLE_DEFAULTS[windowStyle] || SH_STYLE_DEFAULTS.classic;
+  const radius = Math.max(0, Math.min(40, Number(tuning.radius) || 0));
+  const glow = Math.max(0, Math.min(100, Number(tuning.glow) || 0));
+  b.style.setProperty('--wp-radius', radius + 'px');
+  b.style.setProperty('--wp-glow', glow + '%');
+  b.style.setProperty('--wp-glow-px', Math.round(glow * 0.42) + 'px');
+  b.style.setProperty('--liquid-blur', (18 + Math.max(0, Number(liquidLens.blur) || 0)) + 'px');
+  b.style.setProperty('--liquid-specular', String(Math.max(0, Number(liquidLens.specular) || 0)));
+  b.style.setProperty('--liquid-edge', `rgba(255,255,255,${Math.min(0.7, 0.12 + (Number(liquidLens.specular) || 0) * 0.22)})`);
+  if (liquidMerge && !SETTINGS_MODE) startMergeLoop(); else stopMergeLoop();
+  if (SETTINGS_MODE) { if (typeof syncSettingsStageStyle === 'function') syncSettingsStageStyle(); }
+}
+
 /* Active window-mode button: .on — accent fill (window color) */
 function setWallBtnsUI(wallpaperOn, root) {
   const b1 = (root || document).querySelector('.set-wallpaper-btn');
@@ -2332,24 +2967,38 @@ async function tauriInvoke(cmd, args) {
   throw new Error('Tauri not available: ' + cmd);
 }
 
+function currentStateObject() {
+  return {
+    bgMode, interactive, autoLayout, windowBlur, smokeSpeed, wallQuality, winColor, winTint,
+    windowStyle, windowChrome, windowBorder, liquidMerge, styleTuning, liquidLens,
+    settingsAccent, settingsLook, uiLang, uiTheme,
+    palette: smokePalette,
+    // Settings of EACH background separately (per-mode colors + speed)
+    bgSettings: bgSettings,
+    customBgs: customBgs,
+    presets: PRESETS,
+    windows: openWindows.map(w => ({ type: w.type, x: w.x, y: w.y, w: w.w, h: w.h, ...(w.type === 'bt-battery' ? { deviceId: w.deviceId, deviceName: w.deviceName } : {}) }))
+  };
+}
 function saveState() {
+  // The control center never owns the desktop window list; it saves partial
+  // patches instead (customBgs/bgSettings/theme…) so it cannot clobber it.
+  if (SETTINGS_MODE) { shQueueSave(); return; }
   clearTimeout(saveTimeout);
   saveTimeout = setTimeout(async () => {
-    const state = {
-      bgMode, interactive, autoLayout, windowBlur, smokeSpeed, wallQuality, winColor, winTint,
-      palette: smokePalette,
-      // Settings of EACH background separately (per-mode colors + speed)
-      bgSettings: bgSettings,
-      customBgs: customBgs,
-      presets: PRESETS,
-      windows: openWindows.map(w => ({ type: w.type, x: w.x, y: w.y, w: w.w, h: w.h, ...(w.type === 'bt-battery' ? { deviceId: w.deviceId, deviceName: w.deviceName } : {}) }))
-    };
     try {
-      await tauriInvoke('save_settings', { state });
+      await tauriInvoke('save_settings', { state: currentStateObject(), source: 'main' });
     } catch (e) {
       console.log('Save error:', e);
     }
   }, 500);
+}
+async function saveStateNow() {
+  if (SETTINGS_MODE) { shSaveNow(); return; }
+  clearTimeout(saveTimeout);
+  try {
+    await tauriInvoke('save_settings', { state: currentStateObject(), source: 'main' });
+  } catch (e) { console.log('Save error:', e); }
 }
 
 async function loadState() {
@@ -2363,6 +3012,21 @@ async function loadState() {
     if (state.windowBlur !== undefined) windowBlur = state.windowBlur;
     if (state.winColor) winColor = state.winColor;
     if (state.winTint !== undefined) winTint = state.winTint;
+    if (state.windowStyle) windowStyle = state.windowStyle;
+    if (state.windowChrome !== undefined) windowChrome = !!state.windowChrome;
+    if (state.windowBorder !== undefined) windowBorder = !!state.windowBorder;
+    if (state.liquidMerge !== undefined) liquidMerge = !!state.liquidMerge;
+    if (state.styleTuning && typeof state.styleTuning === 'object') {
+      Object.keys(SH_STYLE_DEFAULTS).forEach(k => {
+        const d = SH_STYLE_DEFAULTS[k], v = state.styleTuning[k];
+        styleTuning[k] = { radius: v && Number.isFinite(Number(v.radius)) ? Number(v.radius) : d.radius, glow: v && Number.isFinite(Number(v.glow)) ? Number(v.glow) : d.glow };
+      });
+    }
+    if (state.liquidLens && typeof state.liquidLens === 'object') Object.keys(liquidLens).forEach(k => { const n = Number(state.liquidLens[k]); if (Number.isFinite(n)) liquidLens[k] = n; });
+    if (typeof state.settingsAccent === 'string' && /^#[0-9a-f]{6}$/i.test(state.settingsAccent)) settingsAccent = state.settingsAccent;
+    if (state.settingsLook === 'glass' || state.settingsLook === 'flat' || state.settingsLook === 'contrast') settingsLook = state.settingsLook;
+    if (state.uiLang === 'ru' || state.uiLang === 'en') uiLang = state.uiLang;
+    if (state.uiTheme === 'dark' || state.uiTheme === 'light') uiTheme = state.uiTheme;
     if (state.wallQuality && WALL_QUALITY[state.wallQuality]) wallQuality = state.wallQuality;
     if (state.smokeSpeed !== undefined) smokeSpeed = state.smokeSpeed;
     if (state.palette) Object.assign(smokePalette, state.palette);
@@ -2385,7 +3049,7 @@ async function loadState() {
         if (b.kind !== 'we') { customBgs.push(b); continue; }
         try {
           const info = await tauriInvoke('we_scene_info', { path: b.path });
-          customBgs.push(Object.assign({}, b, info, { kind: 'we', name: b.name }));
+           customBgs.push(Object.assign({}, b, info, { kind: 'we', name: b.name, weProps: b.weProps }));
         } catch (e) {
           console.log('WE wallpaper unavailable:', b.name, e);
         }
@@ -2434,6 +3098,8 @@ async function loadState() {
 
     if (state.windows && state.windows.length > 0) {
       state.windows.forEach(w => {
+                // Obsolete widgets: their controls moved to the tray window.
+                if (w.type === 'settings' || w.type === 'background') return;
                 const winObj = createWindow(w.type, true, w);
                 if (winObj) {
                         winObj.x = w.x; winObj.y = w.y; winObj.w = w.w; winObj.h = w.h;
@@ -2449,6 +3115,274 @@ async function loadState() {
     applyWinStyle();
     return true;
   } catch (e) { console.log('Load error:', e); return false; }
+}
+
+/* ============================================================
+   LIVE SETTINGS SYNC
+   The control center writes partial patches through save_settings_patch;
+   Rust broadcasts them so this window applies changes without reloading.
+   Full saves from this window are ignored here (source === 'main').
+   ============================================================ */
+function applySettingsPatch(patch) {
+  if (!patch || typeof patch !== 'object') return;
+  const prevMode = bgMode;
+  const prevCustom = new Map(customBgs.map(b => [b.name, b]));
+  let modeChanged = false, settingsChanged = false, customChanged = false;
+  let paletteChanged = false, smokeSpeedChanged = false;
+  if (patch.bgSettings && typeof patch.bgSettings === 'object') {
+    if (JSON.stringify(patch.bgSettings) !== JSON.stringify(bgSettings)) {
+      Object.keys(patch.bgSettings).forEach(k => {
+        bgSettings[k] = Object.assign(bgSettings[k] || {}, patch.bgSettings[k] || {});
+      });
+      settingsChanged = true;
+    }
+  }
+  if (patch.palette && typeof patch.palette === 'object') {
+    if (JSON.stringify(patch.palette) !== JSON.stringify(smokePalette)) {
+      Object.assign(smokePalette, patch.palette);
+      paletteChanged = true;
+    }
+  }
+  if (patch.smokeSpeed !== undefined) {
+    const s = Number(patch.smokeSpeed) || 0.3;
+    if (Math.abs(s - smokeSpeed) > 1e-9) { smokeSpeed = s; smokeSpeedChanged = true; }
+  }
+  if (Array.isArray(patch.customBgs)) {
+    // Property sliders fire dozens of patches per second. Remounting the WE
+    // scene for each of them made the wallpaper flash black and spiked the
+    // GPU; compare first and only touch what actually changed.
+    if (JSON.stringify(patch.customBgs) !== JSON.stringify(customBgs)) {
+      customBgs = patch.customBgs.map(b => Object.assign({}, b)).filter(b => b && b.name);
+      customChanged = true;
+    }
+  }
+  if (typeof patch.bgMode === 'string' && patch.bgMode !== bgMode) {
+    bgMode = patch.bgMode;
+    modeChanged = true;
+  }
+  if (isCustomMode(bgMode) && !customBgEntry(bgMode)) { bgMode = 'smoke'; modeChanged = prevMode !== bgMode; }
+  if (isWeMode(bgMode) && !currentWeScene()) { bgMode = 'smoke'; modeChanged = prevMode !== bgMode; }
+
+  if (modeChanged) {
+    setBgMode(bgMode);
+  } else if (customChanged && isCustomMode(bgMode)) {
+    const entry = customBgEntry(bgMode);
+    const old = entry ? prevCustom.get(entry.name) : null;
+    if (entry && (!old || old.path !== entry.path)) {
+      // Different scene file imported under the same name — remount.
+      setBgMode(bgMode);
+    } else if (entry && isWeMode(bgMode)) {
+      if (entry.sceneType === 'scene') {
+        if (entry.weProps) {
+          // Push full values (not just overrides) so resetting a slider back
+          // to the author default also takes effect live.
+          loadWeSceneProps(entry).then(meta => {
+            if (!meta || currentWeScene() !== entry) return;
+            try { weHostApplyProps(weScenePropValues(entry, meta)); } catch (e) {}
+          });
+        }
+        // Some scene properties are baked into layer snapshots when the scene
+        // is parsed (origin/scale/visibility/colors) and are not re-evaluated
+        // by the live setter. Re-mount once the user stops dragging.
+        clearTimeout(wePropsRemountTimer);
+        wePropsRemountTimer = setTimeout(() => {
+          if (!weSceneActive || currentWeScene() !== entry || !isWeMode(bgMode)) return;
+          if (entry.sceneType !== 'scene' || !entry.pkgPath) return;
+          mountWeSceneNow();
+        }, 380);
+      }
+    } else {
+      // Video/image: speed and blur are applied to the live element.
+      applyCustomBgMedia();
+    }
+  }
+  if (paletteChanged || (settingsChanged && bgMode === 'smoke')) syncSmokeUniforms();
+  if (settingsChanged && isShaderMode(bgMode)) applyShaderColors(bgMode);
+  if (smokeSpeedChanged || paletteChanged || settingsChanged || customChanged) refreshBgUIAll();
+  if (patch.wallQuality && WALL_QUALITY[patch.wallQuality]) {
+    wallQuality = patch.wallQuality;
+    applyWallQuality();
+  }
+  if (patch.windowBlur !== undefined) {
+    windowBlur = Number(patch.windowBlur) || 0;
+    openWindows.forEach(w => w.el.style.setProperty('--win-blur', windowBlur + 'px'));
+  }
+  if (patch.winColor || patch.winTint !== undefined) {
+    if (patch.winColor) winColor = patch.winColor;
+    if (patch.winTint !== undefined) winTint = Number(patch.winTint) || 0;
+    applyWinStyle();
+  }
+  if (patch.windowStyle) windowStyle = patch.windowStyle;
+  if (patch.windowChrome !== undefined) windowChrome = !!patch.windowChrome;
+  if (patch.windowBorder !== undefined) windowBorder = !!patch.windowBorder;
+  if (patch.liquidMerge !== undefined) liquidMerge = !!patch.liquidMerge;
+  if (patch.liquidLens && typeof patch.liquidLens === 'object') Object.keys(liquidLens).forEach(k => { const n = Number(patch.liquidLens[k]); if (Number.isFinite(n)) liquidLens[k] = n; });
+    if (patch.styleTuning && typeof patch.styleTuning === 'object') {
+    Object.keys(SH_STYLE_DEFAULTS).forEach(k => {
+      const v = patch.styleTuning[k];
+      if (v) styleTuning[k] = { radius: Number.isFinite(Number(v.radius)) ? Number(v.radius) : styleTuning[k].radius, glow: Number.isFinite(Number(v.glow)) ? Number(v.glow) : styleTuning[k].glow };
+    });
+  }
+  if (typeof patch.settingsAccent === 'string' && /^#[0-9a-f]{6}$/i.test(patch.settingsAccent)) settingsAccent = patch.settingsAccent;
+  if (patch.settingsLook === 'glass' || patch.settingsLook === 'flat' || patch.settingsLook === 'contrast') settingsLook = patch.settingsLook;
+  if (patch.uiLang === 'ru' || patch.uiLang === 'en') uiLang = patch.uiLang;
+  if (patch.uiTheme === 'dark' || patch.uiTheme === 'light') uiTheme = patch.uiTheme;
+  if (patch.interactive !== undefined) interactive = !!patch.interactive;
+  if (patch.autoLayout !== undefined) {
+    const was = autoLayout;
+    autoLayout = !!patch.autoLayout;
+    if (autoLayout && !was) tileWindows();
+  }
+  applyWindowAppearance();
+  updateManualModeClass();
+  if (SETTINGS_MODE && typeof applySettingsLook === 'function') applySettingsLook();
+}
+
+function bindDesktopSettingsSync() {
+  window.tauri_listen('wp-settings-changed', function (e) {
+    const d = e && e.payload ? e.payload : {};
+    if (d.source === 'main') return;
+    if (d.patch) applySettingsPatch(d.patch);
+    if (d.state) applyDesktopConfigState(d.state).catch(err => console.log('config sync:', err));
+  }).catch(function () {});
+}
+
+async function applyDesktopConfigState(state) {
+  if (!state || typeof state !== 'object') return;
+  applySettingsPatch(state);
+  if (Array.isArray(state.customBgs)) {
+    const checked = [];
+    for (const b of state.customBgs) {
+      if (!b || !b.name || !b.kind) continue;
+      if (b.kind !== 'we') { if (b.file) checked.push(Object.assign({}, b)); continue; }
+      if (!b.path) continue;
+      try { const info = await tauriInvoke('we_scene_info', { path: b.path }); checked.push(Object.assign({}, b, info, { kind: 'we', name: b.name, weProps: b.weProps })); }
+      catch (e) { console.log('config WE wallpaper unavailable:', b.name, e); }
+    }
+    customBgs = checked;
+    if (isCustomMode(bgMode) && !customBgEntry(bgMode)) bgMode = 'smoke';
+    setBgMode(bgMode);
+  }
+  if (Array.isArray(state.windows)) {
+    openWindows.slice().forEach(removeWindowObj);
+    state.windows.forEach(saved => {
+      if (!saved || ['settings', 'background'].includes(saved.type)) return;
+      const win = createWindow(saved.type, true, saved);
+      if (!win) return;
+      win.x = Number(saved.x) || 0; win.y = Number(saved.y) || 0;
+      win.w = Math.max(120, Number(saved.w) || 300); win.h = Math.max(90, Number(saved.h) || 160);
+      Object.assign(win.el.style, { left: win.x + 'px', top: win.y + 'px', width: win.w + 'px', height: win.h + 'px' });
+      fitFont(win, win.w, win.h);
+    });
+  }
+  applyWindowAppearance(); applyWinStyle();
+  if (autoLayout) tileWindows();
+}
+
+/* ============================================================
+   EDITOR MODE
+   Only mode where desktop windows accept the mouse. The backend
+   detaches the wallpaper from WorkerW so the window can cover the
+   desktop (and its icons) while editing, then re-embeds it.
+   ============================================================ */
+let EDIT_MODE = false;
+let EDIT_BACKUP = null;
+let EDIT_PREV_AUTO = false;
+let EDIT_PREV_INTERACTIVE = false;
+
+function removeWindowObj(win) {
+  if (!win) return;
+  try { if (win.tick) clearInterval(win.tick); } catch (e) {}
+  try { if (win.diskTick) clearInterval(win.diskTick); } catch (e) {}
+  try { if (win.onClose) win.onClose(); } catch (e) {}
+  try { win.el.remove(); } catch (e) {}
+  const i = openWindows.indexOf(win);
+  if (i !== -1) openWindows.splice(i, 1);
+}
+
+function enterEditorMode() {
+  if (EDIT_MODE) return;
+  if (window.__wpPaused) window.__wpSetPaused(false);
+  EDIT_MODE = true;
+  EDIT_PREV_AUTO = autoLayout;
+  EDIT_PREV_INTERACTIVE = interactive;
+  EDIT_BACKUP = {
+    autoLayout: autoLayout,
+    interactive: interactive,
+    windows: openWindows.map(w => ({ id: w.el.dataset.id, type: w.type, x: w.x, y: w.y, w: w.w, h: w.h })),
+  };
+  autoLayout = false;
+  interactive = true;
+  snapEnabled = true;
+  document.body.classList.add('editor-mode');
+  document.body.classList.remove('desk-mode');
+  document.body.classList.remove('no-move');
+  updateManualModeClass();
+  ensureHandles();
+  const panel = document.getElementById('editPanel');
+  if (panel) {
+    const r = panel.getBoundingClientRect();
+    panel.style.left = r.left + 'px'; panel.style.top = r.top + 'px'; panel.style.bottom = 'auto'; panel.style.transform = 'none';
+  }
+  const chip = document.getElementById('editSnapChip');
+  if (chip) chip.textContent = 'snap · ' + (snapEnabled ? 'on' : 'off');
+  showSnapGuides(null, null);
+}
+
+function exitEditorMode(cancel) {
+  if (!EDIT_MODE) return;
+  EDIT_MODE = false;
+  const backup = EDIT_BACKUP;
+  EDIT_BACKUP = null;
+  document.body.classList.remove('editor-mode');
+  document.body.classList.add('desk-mode');
+  showSnapGuides(null, null);
+  if (cancel && backup) {
+    const keep = new Set(backup.windows.map(w => w.id));
+    openWindows.slice().forEach(w => { if (!keep.has(w.el.dataset.id)) removeWindowObj(w); });
+    backup.windows.forEach(saved => {
+      const w = openWindows.find(x => x.el.dataset.id === saved.id);
+      if (!w) return;
+      w.x = saved.x; w.y = saved.y; w.w = saved.w; w.h = saved.h;
+      w.el.style.left = saved.x + 'px'; w.el.style.top = saved.y + 'px';
+      w.el.style.width = saved.w + 'px'; w.el.style.height = saved.h + 'px';
+      fitFont(w, saved.w, saved.h);
+    });
+    autoLayout = backup.autoLayout;
+    interactive = backup.interactive;
+    if (autoLayout) tileWindows();
+  } else {
+    autoLayout = false;
+    saveState();
+  }
+  updateManualModeClass();
+}
+
+function toggleSnapFromEditor() {
+  snapEnabled = !snapEnabled;
+  const chip = document.getElementById('editSnapChip');
+  if (chip) chip.textContent = 'snap · ' + (snapEnabled ? 'on' : 'off');
+  if (!snapEnabled) showSnapGuides(null, null);
+}
+
+// One-shot tidy-up: lays the windows out on the same grid auto-layout uses,
+// but leaves the editor in manual mode so anything can still be adjusted.
+function autoArrangeFromEditor() {
+  const was = autoLayout;
+  autoLayout = true;
+  tileWindows();
+  autoLayout = was;
+  showSnapGuides(null, null);
+}
+
+async function finishEditor(save) {
+  const wasEdit = EDIT_MODE;
+  if (!wasEdit) return;
+  exitEditorMode(!save);
+  try {
+    if (save) await saveStateNow();
+    await tauriInvoke('exit_editor_mode', {});
+  } catch (e) { console.log('exit_editor_mode:', e); }
 }
 
 // --- TILING ---
@@ -2491,6 +3425,7 @@ function applyRect(win, r, animate = true) {
   win.el.style.left = r.x + 'px'; win.el.style.top = r.y + 'px'; win.el.style.width = r.w + 'px'; win.el.style.height = r.h + 'px';
   win.x = r.x; win.y = r.y; win.w = r.w; win.h = r.h;
   fitFont(win, r.w, r.h);
+  queueMergeRender();
 }
 function fitFont(win, w, h) {
   const c = win.el.querySelector('.ascii-clock'); const d = win.el.querySelector('.ascii-date');
@@ -2557,7 +3492,7 @@ function buildCalendar() {
 }
 // Load meter: the rAF loop keeps the compositor alive — when rendering pauses
 // MUST stop, otherwise the GPU will not drop to zero when covered
-const cpuMeter = { load: 0, frames: 0, last: performance.now(), running: false, start() { if (this.running) return; this.running = true; const measure = () => { if (window.__wpPaused || document.hidden) { this.running = false; return; } const now = performance.now(); this.frames++; const dt = now - this.last; if (dt > 0) { const fps = 1000 / dt; const load = Math.min(100, Math.max(0, (1 - Math.min(1, fps / 60)) * 100 + (Math.random() * 2 - 1))); this.load = this.load * 0.9 + load * 0.1; } this.last = now; requestAnimationFrame(measure); }; requestAnimationFrame(measure); } }; cpuMeter.start();
+const cpuMeter = { load: 0, frames: 0, last: performance.now(), running: false, start() { if (this.running) return; this.running = true; const measure = () => { if (window.__wpPaused || document.hidden) { this.running = false; return; } const now = performance.now(), dt = now - this.last; if (dt > 0) this.load = Math.max(0, Math.min(100, (1 - Math.min(1, dt / 16.67)) * 100)); this.last = now; setTimeout(measure, 1500); }; setTimeout(measure, 1500); } }; cpuMeter.start();
 window.__wpResumeHooks.push(function () { cpuMeter.start(); });
 function getRamInfo() { if (performance.memory) { const used = performance.memory.usedJSHeapSize; const total = performance.memory.jsHeapSizeLimit; return { usedMB: Math.round(used / 1048576), totalMB: Math.round(total / 1048576), percent: Math.min(100, Math.round(used / total * 100)), available: true }; } return { usedMB: null, totalMB: null, percent: 0, available: false }; }
 async function getDiskInfo() { try { if (navigator.storage && navigator.storage.estimate) { const est = await navigator.storage.estimate(); const used = est.usage || 0; const total = est.quota || 0; return { usedMB: Math.round(used / 1048576), totalMB: Math.round(total / 1048576), percent: total ? Math.round(used / total * 100) : 0, available: true }; } } catch (e) {} return { usedMB: null, totalMB: null, percent: 0, available: false }; }
@@ -2638,7 +3573,7 @@ function btSourceLabel(id) {
 
 function createWindow(type = 'clock', isLoad = false, srcWin = null) {
   const id = 'win-' + (++windowSeq);
-  const el = document.createElement('div'); el.className = 'win'; el.dataset.id = id; el.style.setProperty('--win-blur', windowBlur + 'px'); applyWinStyleTo(el);
+  const el = document.createElement('div'); el.className = 'win' + ((type === 'terminal' || type === 'terminal-cmd' || type === 'terminal-ps') ? ' win-terminal' : type === 'bt-battery' ? ' win-bt' : ''); el.dataset.id = id; el.style.setProperty('--win-blur', windowBlur + 'px'); applyWinStyleTo(el);
   
   if (type === 'clock') { el.innerHTML = `<div class="win-bar"><span class="win-title">clock · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body"><pre class="ascii-clock"></pre><pre class="ascii-date"></pre></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
   else if (type === 'calendar') { el.innerHTML = `<div class="win-bar"><span class="win-title">calendar · ${id}</span><button class="win-close" title="close">✕</button></div><div class="win-body settings-body" style="gap:0 !important; padding-top:8px !important"><div class="cal-wrap" style="width:100%">${buildCalendar()}</div></div><div class="win-handle tl"></div><div class="win-handle tr"></div><div class="win-handle bl"></div><div class="win-handle br"></div>`; }
@@ -2831,6 +3766,17 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
       drawChart();
     });
     canvas.addEventListener('mouseleave', () => { hoverOff = null; drawChart(); });
+    let inspecting = false;
+    const inspectAt = e => {
+      if (!inspecting) return;
+      const r = canvas.getBoundingClientRect();
+      hoverOff = Math.max(-12, Math.min(12, Math.round(offFromX(e.clientX-r.left, r.width))));
+      drawChart();
+    };
+    const stopInspect = () => { if (!inspecting) return; inspecting = false; hoverOff = null; drawChart(); };
+    canvas.addEventListener('mousedown', e => { if (e.button !== 0) return; inspecting = true; inspectAt(e); e.preventDefault(); });
+    document.addEventListener('mousemove', inspectAt);
+    document.addEventListener('mouseup', stopInspect);
 
     function renderSelect() {
       const sig = devices.map(d => btKey(d) + '|' + (d.Name || d.name || '') + '|' + (d.Address || '')).join('~') + '|' + (winObj.deviceId || '');
@@ -2935,7 +3881,7 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
     select.addEventListener('change', () => { updateSelected(true); });
     const ro = new ResizeObserver(() => drawChart());
     ro.observe(el.querySelector('#bt-chart-wrap-' + id));
-    winObj.onClose = () => { try { ro.disconnect(); } catch (e) {} };
+    winObj.onClose = () => { try { ro.disconnect(); } catch (e) {} document.removeEventListener('mousemove', inspectAt); document.removeEventListener('mouseup', stopInspect); };
     drawChart();
     loadDevices();
     winObj.tick = setInterval(() => {
@@ -3331,13 +4277,16 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
       }
     });
     // Auto-focus
-    setTimeout(() => inputEl.focus(), 100);
+    if (EDIT_MODE) setTimeout(() => inputEl.focus(), 100);
     el.addEventListener('click', (e) => {
       // Do not steal focus when clicking win-bar or win-close
       if (!e.target.closest('.win-bar') && !e.target.closest('.win-close')) {
         inputEl.focus();
       }
     });
+    el.addEventListener('pointerleave', () => inputEl.blur());
+    inputEl.addEventListener('focus', () => el.classList.add('focused'));
+    inputEl.addEventListener('blur', () => el.classList.remove('focused'));
 
     winObj.onClose = async () => {
       if (session && session > 0) {
@@ -3761,7 +4710,10 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
     });
   }
 
-  el.addEventListener('mousedown', () => { openWindows.forEach(w => w.el.classList.remove('focused')); el.classList.add('focused'); });
+  el.addEventListener('mousedown', e => {
+    if (document.body.classList.contains('desk-mode') && !EDIT_MODE && !el.classList.contains('win-terminal') && !e.target.closest('.bt-chart-wrap')) return;
+    openWindows.forEach(w => w.el.classList.remove('focused')); el.classList.add('focused');
+  });
   el.querySelector('.win-close').addEventListener('click', e => {
     e.stopPropagation(); if (!interactive) { e.currentTarget.style.transform = 'scale(0.9)'; setTimeout(() => { if (e.currentTarget) e.currentTarget.style.transform = ''; }, 100); return; }
     if (winObj.tick) clearInterval(winObj.tick); if (winObj.diskTick) clearInterval(winObj.diskTick); if (winObj.onClose) winObj.onClose();
@@ -3770,12 +4722,13 @@ function createWindow(type = 'clock', isLoad = false, srcWin = null) {
 
   const bar = el.querySelector('.win-bar'); let dragging = false, offX = 0, offY = 0, dragMoved = false, snapOthers = null;
   bar.addEventListener('mousedown', e => { if (e.button !== 0) return; if (e.target.closest('.win-close')) return; if (!interactive) return; dragging = true; dragMoved = false; const r = el.getBoundingClientRect(); offX = e.clientX - r.left; offY = e.clientY - r.top; el.style.transition = 'none'; el.classList.add('dragging'); snapOthers = (!autoLayout && snapEnabled) ? otherRects(winObj) : null; e.preventDefault(); });
-  addEventListener('mousemove', e => { if (!dragging) return; dragMoved = true; let nx = e.clientX - offX, ny = e.clientY - offY; nx = Math.min(Math.max(nx, -40), innerWidth - 60); ny = Math.min(Math.max(ny, 0), innerHeight - 40); if (snapEnabled && snapOthers && snapOthers.length) { const s = snapDragPos(nx, ny, winObj.w, winObj.h, snapOthers); nx = s.nx; ny = s.ny; showSnapGuides(s.gx, s.gy); } else showSnapGuides(null, null); el.style.left = nx + 'px'; el.style.top = ny + 'px'; winObj.x = nx; winObj.y = ny; });
+  addEventListener('mousemove', e => { if (!dragging) return; dragMoved = true; let nx = e.clientX - offX, ny = e.clientY - offY; nx = Math.min(Math.max(nx, -40), innerWidth - 60); ny = Math.min(Math.max(ny, 0), innerHeight - 40); if (snapEnabled && snapOthers && snapOthers.length) { const s = snapDragPos(nx, ny, winObj.w, winObj.h, snapOthers); nx = s.nx; ny = s.ny; showSnapGuides(s.gx, s.gy); } else showSnapGuides(null, null); el.style.left = nx + 'px'; el.style.top = ny + 'px'; winObj.x = nx; winObj.y = ny; queueMergeRender(); });
   addEventListener('mouseup', () => { if (!dragging) return; dragging = false; el.classList.remove('dragging'); snapOthers = null; showSnapGuides(null, null); if (!dragMoved) { el.style.transition = 'left 0.25s, top 0.25s'; return; } if (autoLayout) swapToNearestSlot(winObj); else el.style.transition = 'left 0.25s, top 0.25s'; saveState(); });
 
   setupResizeHandles(winObj);
   openWindows.forEach(w => w.el.classList.remove('focused')); el.classList.add('focused');
   if (!isLoad) { tileWindows(); saveState(); }
+  queueMergeRender();
   return winObj;
 }
 
@@ -3878,7 +4831,7 @@ function setupResizeHandles(win) {
         else { const l = snapLine(nt + nh, snapOthersR, 'y'); if (l !== null) { gy = l; nh = l - nt; } }
       }
       showSnapGuides(gx, gy);
-      el.style.left = nl + 'px'; el.style.top = nt + 'px'; el.style.width = nw + 'px'; el.style.height = nh + 'px'; win.x = nl; win.y = nt; win.w = nw; win.h = nh; fitFont(win, nw, nh);
+      el.style.left = nl + 'px'; el.style.top = nt + 'px'; el.style.width = nw + 'px'; el.style.height = nh + 'px'; win.x = nl; win.y = nt; win.w = nw; win.h = nh; fitFont(win, nw, nh); queueMergeRender();
     });
     addEventListener('mouseup', () => { if (!resizing) return; resizing = false; snapOthersR = null; showSnapGuides(null, null); el.style.transition = 'left 0.2s, top 0.2s, width 0.2s, height 0.2s'; saveState(); });
   });
@@ -3896,26 +4849,1705 @@ document.addEventListener('contextmenu', e => {
   const t = e.target;
   if (t && t.closest && t.closest('input, textarea, select, button, .win, #ctxMenu')) return;
   e.preventDefault(); hideCtxMenu();
-  if (!interactive) return;
+  // The normal desktop has nothing to click (everything is configured from
+  // the tray window). The menu is an editor-only tool.
+  if (!interactive || !EDIT_MODE) return;
   requestAnimationFrame(() => showCtxMenu(e.clientX, e.clientY));
 });
 ctxMenu.querySelectorAll('.ctx-item').forEach(btn => { btn.addEventListener('click', e => { e.stopPropagation(); hideCtxMenu(); createWindow(btn.dataset.type); }); });
-document.addEventListener('mousedown', e => { if (ctxOpen && !ctxMenu.contains(e.target)) hideCtxMenu(); });
+document.addEventListener('mousedown', e => {
+  if (ctxOpen && !ctxMenu.contains(e.target)) hideCtxMenu();
+  if (!SETTINGS_MODE && !e.target.closest('.win-terminal')) document.querySelectorAll('.win-terminal input.term-input').forEach(input => input.blur());
+});
 document.addEventListener('keydown', e => { if (e.key === 'Escape') hideCtxMenu(); });
 document.addEventListener('contextmenu', e => { if (e.target.closest('input, textarea, select, button')) return; e.preventDefault(); });
 
+/* ============================================================
+   CONTROL CENTER (index.html#settings)
+   A real second window opened from the tray. It reuses the state
+   and background helpers of the desktop page, but never starts the
+   renderer or creates desktop windows.
+   ============================================================ */
+const SH_BUILTINS = [
+  { mode: 'smoke', name: 'Дымовые волны', kind: 'smoke', mono: '≈', desc: 'Объёмный дым' },
+  { mode: 'R', name: 'Случайные линии', kind: 'lines', mono: '⌁', desc: 'Геометрия' },
+  { mode: 'C', name: 'Каркасный куб', kind: 'lines', mono: '◇', desc: '3D-каркас' },
+  { mode: 'B', name: 'Отскоки', kind: 'lines', mono: '⌇', desc: 'Живые линии' },
+  { mode: 'clouds', name: 'Облака', kind: 'shader', mono: '☁', desc: 'Небесный шейдер' },
+  { mode: 'aurora', name: 'Северное сияние', kind: 'shader', mono: '≋', desc: 'Полярный шейдер' },
+  { mode: 'nebula', name: 'Туманность', kind: 'shader', mono: '✦', desc: 'Космический шейдер' },
+  { mode: 'flows', name: 'Световые потоки', kind: 'shader', mono: '∿', desc: 'Потоки света' },
+  { mode: 'ink', name: 'Чернила', kind: 'shader', mono: '❋', desc: 'Чернильный шейдер' },
+  { mode: 'sky', name: 'Небо', kind: 'shader', mono: '☀', desc: 'Дневное небо' },
+];
+const SH_STYLE_INFO = [
+  { id: 'classic', name: 'Classic', desc: 'Стекло и тонкая рамка' },
+  { id: 'terminal', name: 'Terminal', desc: 'CRT, зелёный люминофор' },
+  { id: 'liquid', name: 'Liquid glass', desc: 'Мягкое стекло и блики' },
+  { id: 'material', name: 'Material you', desc: 'Цветные поверхности' },
+  { id: 'minimal', name: 'Minimal', desc: 'Почти без оформления' },
+  { id: 'aurora', name: 'Aurora', desc: 'Сияющее полярное стекло' },
+  { id: 'neon', name: 'Neon', desc: 'Тёмное стекло с неоном' },
+];
+const SH_LOOK_INFO = [
+  { id: 'glass', name: 'Стекло', desc: 'Полупрозрачные карточки, размытие и мягкий цветной отсвет.' },
+  { id: 'flat', name: 'Плоский', desc: 'Ровные непрозрачные панели без размытия и теней.' },
+  { id: 'contrast', name: 'Контраст', desc: 'Чёрный фон, чёткие рамки и яркий акцент.' },
+];
+const SH_ACCENT_PRESETS = ['#8b7cff', '#63d84e', '#4de8ff', '#ffb86b', '#ff6b9a', '#d7a1f5', '#f0f0f4'];
+const shPreviewCache = new Map();
+const shVideoThumbCache = new Map();
+let shSaveTimer = 0, shSaving = false, shSaveAgain = false;
+let shToastTimer = 0, shWindowCount = 0, shWallpaperMode = false, shAutostartEnabled = false;
+let shLoadedOnce = false;
+let shActivePage = 'backgrounds';
+let shCfgNames = [];
+let shLocalizeBusy = false;
+let shStageState = null;
+
+function shIcon(name) {
+  const paths = {
+    backgrounds: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 15l5-5 4 4 3-3 6 6"/><circle cx="8.5" cy="9" r="1.2"/>',
+    windows: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+    desktop: '<rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
+    configs: '<path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M8 12h8M8 16h5"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6h.01A1.7 1.7 0 0 0 10 3.04V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.01a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1z"/>',
+    performance: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 14l4-4"/><circle cx="12" cy="18" r="1"/>',
+    about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  };
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' + (paths[name] || paths.about) + '</svg>';
+}
+
+function shBuildShell() {
+  const root = document.getElementById('shRoot');
+  if (!root) return;
+  root.innerHTML = `
+  <div class="sh-titlebar" id="shTitlebar">
+    <div class="sh-brand"><span class="sh-mark">w</span><span>windppaper</span></div>
+    <div class="sh-winbtns">
+      <button id="shMinBtn" title="Свернуть">—</button>
+      <button id="shMaxBtn" title="Развернуть">□</button>
+      <button id="shCloseBtn" class="sh-close" title="Закрыть">✕</button>
+    </div>
+  </div>
+  <div class="sh-shell">
+    <aside class="sh-side">
+      <div class="sh-side-label">Настройки</div>
+      <button class="sh-nav" data-page="backgrounds">${shIcon('backgrounds')}<span>Обои</span></button>
+      <button class="sh-nav" data-page="windows">${shIcon('windows')}<span>Окна</span></button>
+      <button class="sh-nav" data-page="desktop">${shIcon('desktop')}<span>Рабочий стол</span></button>
+      <button class="sh-nav" data-page="configs">${shIcon('configs')}<span>Конфиги</span></button>
+      <button class="sh-nav" data-page="settings">${shIcon('settings')}<span>Настройки настроек</span></button>
+      <div class="sh-side-foot">Windpaper 1.5.0<br>Настройки применяются сразу.<br>Окно можно закрыть — приложение останется в трее.</div>
+    </aside>
+    <main class="sh-content" id="shContent">
+      <section class="sh-page" data-page="backgrounds">
+        <div class="sh-h1">Обои</div>
+        <div class="sh-sub">Выберите оформление рабочего стола. Каждый фон хранит собственные цвета, скорость и настройки сцены.</div>
+        <div class="sh-bg-strip" id="shBgStrip"></div>
+        <div class="sh-h2">Настройки фона</div>
+        <div id="shBgSettings"></div>
+      </section>
+
+      <section class="sh-page" data-page="windows">
+        <div class="sh-h1">Окна</div>
+        <div class="sh-sub">Внешний вид декоративных окон рабочего стола: материал, цвет, размытие и жидкое слияние соседних окон.</div>
+        <div class="sh-h2">Стиль</div>
+        <div class="sh-style-grid" id="shStyleGrid"></div>
+        <div class="sh-preview-stage" id="shPreviewStage"></div>
+        <div id="shStyleTuning"></div>
+        <div class="sh-h2">Материал и форма</div>
+        <div class="sh-card">
+          <div class="sh-row"><div><div class="sh-row-label">Заголовок окна</div><div class="sh-row-hint">Показывать верхнюю полосу с названием.</div></div><div class="sh-switch on" id="shChromeSwitch"></div></div>
+          <div class="sh-row"><div><div class="sh-row-label">Рамка</div><div class="sh-row-hint">Тонкий контур вокруг окна.</div></div><div class="sh-switch on" id="shBorderSwitch"></div></div>
+          <div class="sh-row"><div><div class="sh-row-label">Жидкое слияние</div><div class="sh-row-hint">Соседние окна визуально слипаются, как капли.</div></div><div class="sh-switch" id="shMergeSwitch"></div></div>
+          <div class="sh-row"><div><div class="sh-row-label">Цвет окон</div><div class="sh-row-hint">Основа материала и акцентов.</div></div><div class="sh-swatch" id="shWinColor"></div></div>
+          <div class="sh-row"><div><div class="sh-row-label">Прозрачность</div><div class="sh-row-hint">0 — только размытие, 100 — плотная заливка.</div></div><div style="display:flex;align-items:center;gap:10px"><input class="sh-range" id="shWinTint" type="range" min="0" max="100" step="1"><span class="sh-row-value" id="shWinTintVal">82</span></div></div>
+          <div class="sh-row"><div><div class="sh-row-label">Размытие</div><div class="sh-row-hint">Сила backdrop-blur под окном.</div></div><div style="display:flex;align-items:center;gap:10px"><input class="sh-range" id="shWinBlur" type="range" min="0" max="40" step="1"><span class="sh-row-value" id="shWinBlurVal">20</span></div></div>
+        </div>
+      </section>
+
+      <section class="sh-page" data-page="desktop">
+        <div class="sh-h1">Рабочий стол</div>
+        <div class="sh-sub">Редактор раскладки и запуск приложения вместе с системой.</div>
+        <div class="sh-editor-hero">
+          <div class="sh-h1" style="font-size:17px">Редактор раскладки</div>
+          <div class="sh-sub" style="max-width:440px">Откроет рабочий стол поверх иконок. Перетаскивайте окна, меняйте размер, включите прилипание к осям — затем сохраните.</div>
+          <div class="sh-editor-demo"><span></span><span></span><span></span></div>
+          <button class="sh-btn primary" id="shEditBtn">Редактировать раскладку</button>
+        </div>
+        <div class="sh-h2">Запуск</div>
+        <div class="sh-card">
+          <div class="sh-row"><div><div class="sh-row-label">Запускать вместе с фоном</div><div class="sh-row-hint">Приложение автоматически стартует в трее вместе с Windows.</div></div><div class="sh-switch" id="shAutostart"></div></div>
+        </div>
+      </section>
+
+      <section class="sh-page" data-page="configs">
+        <div class="sh-h1">Конфиги</div>
+        <div class="sh-sub">Сохраняйте именованные наборы настроек, переключайтесь между ними и переносите их на другой компьютер.</div>
+        <div class="sh-h2">Сохранить текущий конфиг</div>
+        <div class="sh-card">
+          <div class="sh-config-save-row"><input class="sh-input" id="shCfgName" placeholder="Название конфига" maxlength="60" autocomplete="off"><button class="sh-btn primary" id="shCfgSaveBtn">Сохранить</button></div>
+          <div class="sh-custom-hint">В конфиг попадут фон, цвета и стиль окон, обои, раскладка и настройки окна настроек.</div>
+        </div>
+        <div class="sh-h2">Мои конфиги</div>
+        <div class="sh-card"><div class="sh-config-list" id="shCfgList"></div></div>
+        <div class="sh-h2">Экспорт и импорт</div>
+        <div class="sh-config-grid">
+          <div class="sh-card">
+            <div class="sh-row-label" style="margin-bottom:4px">Один конфиг · JSON</div>
+            <div class="sh-row-hint" style="margin:0 0 10px">Экспорт текущих настроек в файл на Диск загрузок. Импорт заменит текущие настройки.</div>
+            <div class="sh-config-actions" style="justify-content:flex-start"><button class="sh-btn" id="shCfgExportJson">Экспорт JSON</button><button class="sh-btn" id="shCfgImportJson">Импорт JSON</button></div>
+          </div>
+          <div class="sh-card">
+            <div class="sh-row-label" style="margin-bottom:4px">Полный бэкап · ZIP</div>
+            <div class="sh-row-hint" style="margin:0 0 10px">Все конфиги, настройки и пользовательские обои (включая Wallpaper Engine) в одном архиве.</div>
+            <div class="sh-config-actions" style="justify-content:flex-start"><button class="sh-btn" id="shCfgExportZip">Экспорт ZIP</button><button class="sh-btn" id="shCfgImportZip">Импорт ZIP</button></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sh-page" data-page="settings">
+        <div class="sh-h1">Настройки настроек</div>
+        <div class="sh-sub">Внешний вид окна настроек: цвет, стиль, язык и тема. На обои и окна рабочего стола эти параметры не влияют.</div>
+        <div class="sh-h2">Цвет настроек</div>
+        <div class="sh-card">
+          <div class="sh-row"><div><div class="sh-row-label">Акцентный цвет</div><div class="sh-row-hint">Кнопки, переключатели и выбранные элементы.</div></div><div class="sh-swatch" id="shAccentSwatch" title="Выбрать цвет"></div></div>
+          <div class="sh-row" style="flex-direction:column;align-items:stretch;gap:8px"><div class="sh-row-hint" style="margin:0">Быстрый выбор</div><div class="sh-accent-presets" id="shAccentPresets"></div></div>
+        </div>
+        <div class="sh-h2">Стиль окна настроек</div>
+        <div class="sh-choice-grid" id="shLookGrid"></div>
+        <div class="sh-h2">Язык и тема</div>
+        <div class="sh-card">
+          <div class="sh-row"><div><div class="sh-row-label">Язык интерфейса</div><div class="sh-row-hint">Русский или English для окна настроек.</div></div><div class="sh-seg" id="shLangSeg"><button data-lang="ru">Русский</button><button data-lang="en">English</button></div></div>
+          <div class="sh-row"><div><div class="sh-row-label">Тема</div><div class="sh-row-hint">Тёмное или светлое оформление настроек.</div></div><div class="sh-seg" id="shThemeSeg"><button data-theme="dark">Тёмная</button><button data-theme="light">Светлая</button></div></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div class="sh-toast" id="shToast"></div>`;
+  const active = shActivePage || 'backgrounds';
+  root.querySelectorAll('.sh-nav').forEach(b => b.classList.toggle('active', b.dataset.page === active));
+  root.querySelectorAll('.sh-page').forEach(p => p.classList.toggle('active', p.dataset.page === active));
+}
+
+function shToast(text, isErr) {
+  const t = document.getElementById('shToast');
+  if (!t) return;
+  t.textContent = text;
+  t.style.background = isErr ? '#ffd9d9' : '#f0f0f4';
+  t.classList.add('show');
+  shLocalize();
+  clearTimeout(shToastTimer);
+  shToastTimer = setTimeout(() => t.classList.remove('show'), isErr ? 7000 : 3200);
+}
+
+/* ============================================================
+   SETTINGS WINDOW APPEARANCE + LOCALIZATION (RU -> EN)
+   ============================================================ */
+const SH_EN = {
+  // Sidebar / shell
+  'Настройки': 'Settings',
+  'Обои': 'Wallpapers',
+  'Окна': 'Windows',
+  'Рабочий стол': 'Desktop',
+  'Конфиги': 'Configs',
+  'Настройки настроек': 'Settings Look',
+  'Настройки применяются сразу.': 'Changes apply instantly.',
+  'Окно можно закрыть — приложение останется в трее.': 'You can close this window — the app stays in the tray.',
+  'Свернуть': 'Minimize', 'Развернуть': 'Maximize', 'Восстановить': 'Restore', 'Закрыть': 'Close',
+  'Выбрать цвет': 'Pick color', 'Название конфига': 'Config name',
+  // Wallpapers page
+  'Настройки фона': 'Wallpaper settings',
+  'Выберите оформление рабочего стола. Каждый фон хранит собственные цвета, скорость и настройки сцены.':
+    'Choose the desktop look. Every wallpaper keeps its own colors, speed and scene settings.',
+  'Добавить фон': 'Add wallpaper',
+  'видео · картинка · WE': 'video · image · WE',
+  'видео': 'video', 'картинка': 'image',
+  'Удалить фон': 'Delete wallpaper',
+  'Фон не выбран. Добавьте видео, картинку или сцену Wallpaper Engine.':
+    'No wallpaper selected. Add a video, image or Wallpaper Engine scene.',
+  'Встроенный фон': 'Built-in wallpaper',
+  'Встроенный фон · smoke': 'Built-in wallpaper · smoke',
+  'Встроенный фон · shader': 'Built-in wallpaper · shader',
+  'Тёмный': 'Dark', 'Средний': 'Mid', 'Яркий': 'Bright', 'Свет': 'White',
+  'Пресеты': 'Presets',
+  'Левый клик — применить. Правый клик — сохранить текущие цвета в пресет.':
+    'Left click applies. Right click saves current colors to the preset.',
+  'Качество фона': 'Wallpaper quality',
+  'Разрешение и FPS отрисовки рабочего стола.': 'Desktop render resolution and FPS.',
+  'Скорость': 'Speed', 'Темп анимации фона.': 'Wallpaper animation speed.',
+  'Размытие': 'Blur', 'Мягкость пользовательского фона.': 'Softness of the custom wallpaper.',
+  'У этого встроенного фона нет отдельных настроек.': 'This built-in wallpaper has no extra settings.',
+  'HTML-фон управляется собственной страницей. Цвета и скорость недоступны.':
+    'HTML wallpaper is controlled by its own page. Colors and speed are unavailable.',
+  'HTML-обои Wallpaper Engine. Страница работает как живой фон, её настройки задаются внутри самой страницы.':
+    'Wallpaper Engine HTML wallpaper. The page runs as a live background and keeps its settings inside itself.',
+  'Настройки автора сцены. Изменения применяются к рабочему столу сразу.':
+    'Scene author settings. Changes apply to the desktop immediately.',
+  'Настройки этой сцены недоступны.': 'Scene settings are unavailable.',
+  'Видео-обои Wallpaper Engine. Пользовательских настроек у видео нет.':
+    'Wallpaper Engine video wallpaper. Videos have no custom settings.',
+  // Built-in wallpaper names and descriptions
+  'Дымовые волны': 'Smoke waves', 'Объёмный дым': 'Volumetric smoke',
+  'Случайные линии': 'Random lines', 'Геометрия': 'Geometry',
+  'Каркасный куб': 'Wireframe cube', '3D-каркас': '3D wireframe',
+  'Отскоки': 'Bounces', 'Живые линии': 'Living lines',
+  'Облака': 'Clouds', 'Небесный шейдер': 'Sky shader',
+  'Северное сияние': 'Aurora', 'Полярный шейдер': 'Polar shader',
+  'Туманность': 'Nebula', 'Космический шейдер': 'Space shader',
+  'Световые потоки': 'Light flows', 'Потоки света': 'Light streams',
+  'Чернила': 'Ink', 'Чернильный шейдер': 'Ink shader',
+  'Небо': 'Sky', 'Дневное небо': 'Day sky',
+  // Windows page
+  'Внешний вид декоративных окон рабочего стола: материал, цвет, размытие и жидкое слияние соседних окон.':
+    'Appearance of the desktop windows: material, color, blur and liquid merging of neighboring windows.',
+  'Стиль': 'Style', 'Материал и форма': 'Material and shape',
+  'Заголовок окна': 'Title bar', 'Показывать верхнюю полосу с названием.': 'Show the top bar with the window title.',
+  'Рамка': 'Border', 'Тонкий контур вокруг окна.': 'A thin outline around the window.',
+  'Жидкое слияние': 'Liquid merge', 'Соседние окна визуально слипаются, как капли.': 'Neighboring windows blend together like drops.',
+  'Цвет окон': 'Window color', 'Основа материала и акцентов.': 'Base of the material and accents.',
+  'Прозрачность': 'Opacity', '0 — только размытие, 100 — плотная заливка.': '0 — blur only, 100 — solid fill.',
+  'Сила backdrop-blur под окном.': 'Backdrop blur strength behind the window.',
+  'Стиль окна настроек': 'Settings window style',
+  'Стекло': 'Glass', 'Плоский': 'Flat', 'Контраст': 'Contrast',
+  'Полупрозрачные карточки, размытие и мягкий цветной отсвет.': 'Translucent cards, blur and a soft colored glow.',
+  'Ровные непрозрачные панели без размытия и теней.': 'Flat opaque panels without blur or shadows.',
+  'Чёрный фон, чёткие рамки и яркий акцент.': 'Black background, crisp outlines and a vivid accent.',
+  'Стекло и тонкая рамка': 'Glass and thin border',
+  'CRT, зелёный люминофор': 'CRT, green phosphor',
+  'Мягкое стекло и блики': 'Soft glass and highlights',
+  'Цветные поверхности': 'Colorful surfaces',
+  'Почти без оформления': 'Almost no decoration',
+  'Сияющее полярное стекло': 'Glowing aurora glass',
+  'Тёмное стекло с неоном': 'Dark glass with neon',
+  'Настройка стиля': 'Style tuning',
+  'Скругление углов': 'Corner radius', 'Радиус углов окон в этом стиле.': 'Corner radius of windows in this style.',
+  'Свечение': 'Glow', 'Цветной ореол вокруг окон.': 'Colored halo around windows.',
+  'Сбросить': 'Reset', 'Вернуть значения этого стиля по умолчанию.': 'Restore the default values of this style.',
+  'Потяните окно · наведите на линзу': 'Drag the window · hover the lens',
+  // Desktop page
+  'Редактор раскладки': 'Layout editor',
+  'Редактор раскладки и запуск приложения вместе с системой.': 'Layout editor and launching the app with the system.',
+  'Откроет рабочий стол поверх иконок. Перетаскивайте окна, меняйте размер, включите прилипание к осям — затем сохраните.':
+    'Shows the desktop above icons. Drag windows, resize them, enable axis snapping — then save.',
+  'Редактировать раскладку': 'Edit layout',
+  'Запуск': 'Startup', 'Запускать вместе с фоном': 'Launch with wallpaper',
+  'Приложение автоматически стартует в трее вместе с Windows.': 'The app starts automatically in the tray with Windows.',
+  // Configs page
+  'Сохраняйте именованные наборы настроек, переключайтесь между ними и переносите их на другой компьютер.':
+    'Keep named snapshots of settings, switch between them and move them to another PC.',
+  'Сохранить текущий конфиг': 'Save current config',
+  'В конфиг попадут фон, цвета и стиль окон, обои, раскладка и настройки окна настроек.':
+    'A config includes the wallpaper, window colors and style, backgrounds, layout and settings-window look.',
+  'Сохранить': 'Save', 'Мои конфиги': 'My configs',
+  'Сохранённых конфигов пока нет. Введите название выше и нажмите «Сохранить».':
+    'No saved configs yet. Enter a name above and click "Save".',
+  'именованный конфиг': 'named config',
+  'Загрузить': 'Load', 'Экспорт': 'Export', 'Удалить': 'Delete',
+  'Экспорт и импорт': 'Export and import',
+  'Один конфиг · JSON': 'Single config · JSON',
+  'Экспорт текущих настроек в файл на Диск загрузок. Импорт заменит текущие настройки.':
+    'Exports current settings to a file in Downloads. Import replaces current settings.',
+  'Экспорт JSON': 'Export JSON', 'Импорт JSON': 'Import JSON',
+  'Полный бэкап · ZIP': 'Full backup · ZIP',
+  'Все конфиги, настройки и пользовательские обои (включая Wallpaper Engine) в одном архиве.':
+    'All configs, settings and custom wallpapers (including Wallpaper Engine) in one archive.',
+  'Экспорт ZIP': 'Export ZIP', 'Импорт ZIP': 'Import ZIP',
+  'Введите название конфига': 'Enter a config name',
+  'Удалить конфиг': 'Delete config',
+  // Settings-of-settings page
+  'Внешний вид окна настроек: цвет, стиль, язык и тема. На обои и окна рабочего стола эти параметры не влияют.':
+    'Appearance of the settings window: color, style, language and theme. These do not affect wallpapers or desktop windows.',
+  'Цвет настроек': 'Settings color', 'Акцентный цвет': 'Accent color',
+  'Кнопки, переключатели и выбранные элементы.': 'Buttons, switches and selected items.',
+  'Быстрый выбор': 'Quick presets',
+  'Язык и тема': 'Language and theme', 'Язык интерфейса': 'Interface language',
+  'Русский или English для окна настроек.': 'Russian or English for the settings window.',
+  'Тема': 'Theme', 'Тёмное или светлое оформление настроек.': 'Dark or light settings appearance.',
+  'Тёмная': 'Dark', 'Светлая': 'Light',
+  // Dialogs
+  'Подтверждение': 'Confirmation', 'Название фона': 'Wallpaper name',
+  'Под этим именем фон появится в карусели.': 'The wallpaper will appear in the carousel under this name.',
+  'Видео, картинка, HTML или готовая сцена Wallpaper Engine.': 'Video, image, HTML or a ready Wallpaper Engine scene.',
+  'Файл': 'File', 'Папка Wallpaper Engine': 'Wallpaper Engine folder',
+  'Папка с scene.pkg и project.json': 'Folder with scene.pkg and project.json',
+  'Архив Wallpaper Engine': 'Wallpaper Engine archive',
+  '.zip из мастерской или VSTHEMES': '.zip from Workshop or VSTHEMES',
+  'Отмена': 'Cancel', 'Добавить': 'Add', 'Новый фон': 'New wallpaper',
+};
+const SH_EN_RULES = [
+  [/^Удалить фон «(.+)»\? Скопированные файлы будут удалены с диска\.$/, 'Delete wallpaper "$1"? Copied files will be removed from disk.'],
+  [/^Удалить конфиг «(.+)»\?$/, 'Delete config "$1"?'],
+  [/^Пресет (\d+)$/, 'Preset $1'],
+  [/^Свой фон · (.+)$/, 'Custom wallpaper · $1'],
+  [/^Обои Wallpaper Engine: (.+)$/, 'Wallpaper Engine wallpaper: $1'],
+  [/^Фон добавлен: (.+)$/, 'Wallpaper added: $1'],
+  [/^Фон удалён: (.+)$/, 'Wallpaper deleted: $1'],
+  [/^Диалог не открылся: (.+)$/, 'Dialog failed to open: $1'],
+  [/^Не удалось добавить фон: (.+)$/, 'Failed to add wallpaper: $1'],
+  [/^Не удалось удалить фон: (.+)$/, 'Failed to delete wallpaper: $1'],
+  [/^Не удалось импортировать сцену: (.+)$/, 'Failed to import scene: $1'],
+  [/^Не удалось открыть редактор: (.+)$/, 'Failed to open editor: $1'],
+  [/^Автозапуск: (.+)$/, 'Autostart: $1'],
+  [/^Конфиг сохранён: (.+)$/, 'Config saved: $1'],
+  [/^Не удалось сохранить конфиг: (.+)$/, 'Failed to save config: $1'],
+  [/^Конфиг загружен: (.+)$/, 'Config loaded: $1'],
+  [/^Не удалось загрузить конфиг: (.+)$/, 'Failed to load config: $1'],
+  [/^Конфиг удалён: (.+)$/, 'Config deleted: $1'],
+  [/^Не удалось удалить конфиг: (.+)$/, 'Failed to delete config: $1'],
+  [/^Экспортировано: (.+)$/, 'Exported: $1'],
+  [/^Не удалось экспортировать: (.+)$/, 'Failed to export: $1'],
+  [/^Импортировано: (.+)$/, 'Imported: $1'],
+  [/^Не удалось импортировать: (.+)$/, 'Failed to import: $1'],
+  [/^Архив сохранён: (.+)$/, 'Archive saved: $1'],
+  [/^Архив импортирован: (.+)$/, 'Archive imported: $1'],
+];
+function shTrRaw(raw) {
+  const m = raw.match(/^(\s*)([\s\S]*?)(\s*)$/);
+  if (!m || !m[2]) return null;
+  const core = m[2];
+  let tr = SH_EN[core];
+  if (tr === undefined) {
+    for (let i = 0; i < SH_EN_RULES.length; i++) {
+      if (SH_EN_RULES[i][0].test(core)) { tr = core.replace(SH_EN_RULES[i][0], SH_EN_RULES[i][1]); break; }
+    }
+  }
+  if (tr === undefined) return null;
+  return m[1] + tr + m[3];
+}
+function shLocalize() {
+  if (shLocalizeBusy) return;
+  shLocalizeBusy = true;
+  try {
+    const en = uiLang === 'en';
+    const roots = [];
+    const root = document.getElementById('shRoot');
+    if (root) roots.push(root);
+    document.querySelectorAll('.sh-modal-backdrop').forEach(el => roots.push(el));
+    const SKIP = { SCRIPT: 1, STYLE: 1, TEXTAREA: 1, OPTION: 1, NOSCRIPT: 1 };
+    const ATTRS = ['placeholder', 'title', 'aria-label'];
+    for (const r of roots) {
+      const walker = document.createTreeWalker(r, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          const p = node.parentNode;
+          if (!p || p.nodeType !== 1 || SKIP[p.nodeName]) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      });
+      const texts = [];
+      let n;
+      while ((n = walker.nextNode())) texts.push(n);
+      for (const t of texts) {
+        const cur = t.nodeValue;
+        if (!cur || !/\S/.test(cur)) continue;
+        if (!en) {
+          if (t._wpRu !== undefined) {
+            const expect = shTrRaw(t._wpRu);
+            if (cur === expect) t.nodeValue = t._wpRu;
+            else t._wpRu = cur;
+          }
+          continue;
+        }
+        let src = t._wpRu;
+        if (src === undefined) src = cur;
+        else {
+          const expect = shTrRaw(src);
+          if (cur !== expect) src = cur;
+        }
+        t._wpRu = src;
+        const tr = shTrRaw(src);
+        if (tr !== null && tr !== cur) t.nodeValue = tr;
+      }
+      const els = [r].concat(Array.from(r.querySelectorAll('*')));
+      for (const el of els) {
+        for (const attr of ATTRS) {
+          if (!el.hasAttribute(attr)) continue;
+          const cur = el.getAttribute(attr);
+          if (cur == null) continue;
+          el._wpRuAttr = el._wpRuAttr || {};
+          if (!en) {
+            if (el._wpRuAttr[attr] !== undefined) {
+              const expect = shTrRaw(el._wpRuAttr[attr]);
+              if (cur === expect) el.setAttribute(attr, el._wpRuAttr[attr]);
+              else el._wpRuAttr[attr] = cur;
+            }
+            continue;
+          }
+          let src = el._wpRuAttr[attr];
+          if (src === undefined) src = cur;
+          else {
+            const expect = shTrRaw(src);
+            if (cur !== expect) src = cur;
+          }
+          el._wpRuAttr[attr] = src;
+          const tr = shTrRaw(src);
+          if (tr !== null && tr !== cur) el.setAttribute(attr, tr);
+        }
+      }
+    }
+  } catch (e) {
+    console.log('localize:', e);
+  } finally {
+    shLocalizeBusy = false;
+  }
+}
+function shAccentInk(hex) {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return '#ffffff';
+  const lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+  return lum > 156 ? '#0a0a0c' : '#ffffff';
+}
+function applySettingsLook() {
+  const b = document.body;
+  ['glass', 'flat', 'contrast'].forEach(v => b.classList.toggle('sh-look-' + v, settingsLook === v));
+  b.classList.toggle('sh-theme-light', uiTheme === 'light');
+  const root = document.getElementById('shRoot');
+  if (root) {
+    root.style.setProperty('--sh-accent', settingsAccent);
+    root.style.setProperty('--sh-accent-ink', shAccentInk(settingsAccent));
+  }
+  shLocalize();
+}
+
+/* ============================================================
+   SETTINGS PAGE (appearance of the settings window)
+   ============================================================ */
+function shRenderSettingsPage() {
+  const sw = document.getElementById('shAccentSwatch');
+  if (sw) sw.style.background = settingsAccent;
+  const presets = document.getElementById('shAccentPresets');
+  if (presets) {
+    presets.innerHTML = '';
+    SH_ACCENT_PRESETS.forEach(col => {
+      const b = document.createElement('button');
+      b.className = 'sh-accent-dot' + (col.toLowerCase() === settingsAccent.toLowerCase() ? ' sel' : '');
+      b.style.background = col;
+      b.title = col;
+      b.addEventListener('click', () => {
+        settingsAccent = col;
+        shQueueSave();
+        applySettingsLook();
+        shRenderSettingsPage();
+      });
+      presets.appendChild(b);
+    });
+  }
+  const grid = document.getElementById('shLookGrid');
+  if (grid) {
+    grid.innerHTML = '';
+    SH_LOOK_INFO.forEach(info => {
+      const card = document.createElement('button');
+      card.className = 'sh-choice' + (settingsLook === info.id ? ' sel' : '');
+      card.dataset.look = info.id;
+      const prev = document.createElement('span');
+      prev.className = 'sh-look-prev';
+      prev.dataset.look = info.id;
+      card.appendChild(prev);
+      const t = document.createElement('span'); t.className = 'sh-choice-t'; t.textContent = info.name;
+      const d = document.createElement('span'); d.className = 'sh-choice-d'; d.textContent = info.desc;
+      card.appendChild(t); card.appendChild(d);
+      card.addEventListener('click', () => {
+        settingsLook = info.id;
+        shQueueSave();
+        applySettingsLook();
+        shRenderSettingsPage();
+      });
+      grid.appendChild(card);
+    });
+  }
+  const lang = document.getElementById('shLangSeg');
+  if (lang) lang.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.lang === uiLang));
+  const theme = document.getElementById('shThemeSeg');
+  if (theme) theme.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.theme === uiTheme));
+  shLocalize();
+}
+
+/* ============================================================
+   SAVE / SYNC
+   ============================================================ */
+function shPatch() {
+  return {
+    bgMode: bgMode,
+    bgSettings: bgSettings,
+    customBgs: customBgs,
+    autostart: shAutostartEnabled,
+    wallQuality: wallQuality,
+    windowBlur: windowBlur,
+    winColor: winColor,
+    winTint: winTint,
+    windowStyle: windowStyle,
+    windowChrome: windowChrome,
+    windowBorder: windowBorder,
+    liquidMerge: liquidMerge,
+    styleTuning: styleTuning,
+    liquidLens: liquidLens,
+    settingsAccent: settingsAccent,
+    settingsLook: settingsLook,
+    uiLang: uiLang,
+    uiTheme: uiTheme,
+    interactive: interactive,
+    autoLayout: autoLayout,
+    smokeSpeed: smokeSpeed,
+    palette: smokePalette,
+  };
+}
+function shSaveNow() {
+  if (shSaving) { shSaveAgain = true; return; }
+  shSaving = true;
+  tauriInvoke('save_settings_patch', { patch: shPatch() })
+    .catch(e => console.log('settings save:', e))
+    .finally(() => {
+      shSaving = false;
+      if (shSaveAgain) { shSaveAgain = false; shSaveNow(); }
+    });
+}
+function shQueueSave() {
+  clearTimeout(shSaveTimer);
+  shSaveTimer = setTimeout(shSaveNow, 160);
+}
+function shLiveSave() {
+  clearTimeout(shSaveTimer);
+  shSaveTimer = setTimeout(shSaveNow, 60);
+}
+
+async function shLoadState() {
+  const state = await tauriInvoke('load_settings', {});
+  if (!state || typeof state !== 'object') return;
+  shApplyStateObject(state, true);
+  shLoadedOnce = true;
+}
+
+function shApplyStateObject(state, allowValidate) {
+  if (!state) return;
+  if (state.bgMode) bgMode = state.bgMode;
+  if (state.interactive !== undefined) interactive = !!state.interactive;
+  if (state.autoLayout !== undefined) autoLayout = !!state.autoLayout;
+  if (state.windowBlur !== undefined) windowBlur = Number(state.windowBlur) || 0;
+  if (state.winColor) winColor = state.winColor;
+  if (state.winTint !== undefined) winTint = Number(state.winTint) || 0;
+  if (state.wallQuality && WALL_QUALITY[state.wallQuality]) wallQuality = state.wallQuality;
+  if (state.smokeSpeed !== undefined) smokeSpeed = state.smokeSpeed;
+  if (state.palette) Object.assign(smokePalette, state.palette);
+  if (state.windowStyle) windowStyle = state.windowStyle;
+  if (state.windowChrome !== undefined) windowChrome = !!state.windowChrome;
+  if (state.windowBorder !== undefined) windowBorder = !!state.windowBorder;
+  if (state.liquidMerge !== undefined) liquidMerge = !!state.liquidMerge;
+  if (state.styleTuning && typeof state.styleTuning === 'object') {
+    Object.keys(SH_STYLE_DEFAULTS).forEach(k => {
+      const d = SH_STYLE_DEFAULTS[k], v = state.styleTuning[k];
+      styleTuning[k] = { radius: v && Number.isFinite(Number(v.radius)) ? Number(v.radius) : d.radius, glow: v && Number.isFinite(Number(v.glow)) ? Number(v.glow) : d.glow };
+    });
+  }
+  if (state.liquidLens && typeof state.liquidLens === 'object') Object.keys(liquidLens).forEach(k => { const n = Number(state.liquidLens[k]); if (Number.isFinite(n)) liquidLens[k] = n; });
+  if (typeof state.settingsAccent === 'string' && /^#[0-9a-f]{6}$/i.test(state.settingsAccent)) settingsAccent = state.settingsAccent;
+  if (state.settingsLook === 'glass' || state.settingsLook === 'flat' || state.settingsLook === 'contrast') settingsLook = state.settingsLook;
+  if (state.uiLang === 'ru' || state.uiLang === 'en') uiLang = state.uiLang;
+  if (state.uiTheme === 'dark' || state.uiTheme === 'light') uiTheme = state.uiTheme;
+  if (state.autostart !== undefined) shAutostartEnabled = !!state.autostart;
+  if (state.bgSettings && typeof state.bgSettings === 'object') {
+    Object.keys(state.bgSettings).forEach(k => { bgSettings[k] = Object.assign(bgSettings[k] || {}, state.bgSettings[k] || {}); });
+  }
+  if (Array.isArray(state.customBgs)) {
+    customBgs = state.customBgs.map(b => Object.assign({}, b)).filter(b => b && b.name && b.kind);
+  }
+  if (Array.isArray(state.windows)) shWindowCount = state.windows.length;
+  if (Array.isArray(state.presets) && state.presets.length) {
+    PRESETS.length = 0;
+    state.presets.forEach(p => PRESETS.push(p));
+  }
+  ['smoke'].concat(SHADER_MODES).forEach(ensurePresets);
+  if (isCustomMode(bgMode) && !customBgEntry(bgMode)) bgMode = 'smoke';
+  if (isWeMode(bgMode) && !currentWeScene()) bgMode = 'smoke';
+}
+
+async function shRefreshWeEntries() {
+  let changed = false;
+  for (let i = 0; i < customBgs.length; i++) {
+    const b = customBgs[i];
+    if (!b || b.kind !== 'we' || !b.path) continue;
+    try {
+      const info = await tauriInvoke('we_scene_info', { path: b.path });
+      customBgs[i] = Object.assign({}, b, info, { kind: 'we', name: b.name, weProps: b.weProps });
+      changed = true;
+    } catch (e) {
+      console.log('WE wallpaper unavailable:', b.name, e);
+      customBgs[i] = null;
+      changed = true;
+    }
+  }
+  if (changed) customBgs = customBgs.filter(Boolean);
+  if (changed && isCustomMode(bgMode) && !customBgEntry(bgMode)) bgMode = 'smoke';
+}
+
+function shBindSync() {
+  window.tauri_listen('wp-settings-changed', function (e) {
+    const d = e && e.payload ? e.payload : {};
+    if (d.source === 'settings') return;
+    if (d.state) {
+      shApplyStateObject(d.state, false);
+      shRenderAll();
+    }
+  }).catch(function () {});
+  window.tauri_listen('wp-wallpaper', function (e) {
+    shWallpaperMode = !!e.payload;
+    shRenderWallpaperStatus();
+  }).catch(function () {});
+}
+
+function shRenderAll() {
+  shRenderNavValues();
+  shRenderStrip();
+  shRenderBgSettings();
+  shRenderWindowsPage();
+  shRenderDesktopPage();
+  shRenderConfigsPage();
+  shRenderSettingsPage();
+  applySettingsLook();
+}
+
+/* ============================================================
+   BACKGROUND CAROUSEL
+   ============================================================ */
+function shAllBackgrounds() {
+  return SH_BUILTINS.concat(customBgs.map(b => {
+    const kind = b.kind === 'we'
+      ? (b.sceneType === 'video' ? 'we-video' : b.sceneType === 'web' ? 'we-web' : 'we-scene')
+      : b.kind;
+    return {
+      mode: 'custom:' + b.name,
+      name: b.name,
+      kind,
+      mono: b.kind === 'we' ? 'WE' : (b.kind === 'image' ? '▧' : b.kind === 'html' ? '</>' : '▶'),
+      entry: b,
+    };
+  }));
+}
+function shKindLabel(item) {
+  const map = { 'we-scene': 'WE · scene', 'we-video': 'WE · video', 'we-web': 'WE · web', video: 'видео', image: 'картинка', html: 'HTML', smoke: 'smoke', lines: 'lines', shader: 'shader' };
+  return map[item.kind] || item.kind || '';
+}
+function shBgByMode(mode) { return shAllBackgrounds().find(b => b.mode === mode) || null; }
+const shMiniAnims = [];
+function shStopMiniAnims() {
+  shMiniAnims.forEach(a => { a.alive = false; if (a.raf) cancelAnimationFrame(a.raf); });
+  shMiniAnims.length = 0;
+}
+function shRgba(hex, alpha) {
+  const rgb = hexToRgb(hex) || [200, 200, 220];
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha})`;
+}
+/* Small animated 2D previews for built-in backgrounds (smoke / lines / shader). */
+function shMiniPreview(item, holder) {
+  const c = document.createElement('canvas');
+  c.className = 'sh-mini';
+  c.width = 296; c.height = 176;
+  holder.appendChild(c);
+  const g = c.getContext('2d');
+  if (!g) return;
+  let pal;
+  if (item.mode === 'smoke') {
+    pal = { a: rgbToHex(...smokePalette.mid), b: rgbToHex(...smokePalette.bright), c: rgbToHex(...smokePalette.dark), light: rgbToHex(...smokePalette.white) };
+  } else if (isShaderMode(item.mode)) {
+    const st = bgSetting(item.mode);
+    const keys = modeColorKeys(item.mode).map(k => st[k] || '#333333');
+    pal = { a: keys[0] || '#3a4256', b: keys[1] || keys[0] || '#6a7894', c: keys[2] || keys[0] || '#10131c', light: keys[3] || '#ffffff' };
+  } else {
+    pal = { a: '#6a7390', b: '#b9c6e6', c: '#0c0f17', light: '#ffffff' };
+  }
+  const draw = (ts) => {
+    const t = ts / 1000, w = c.width, h = c.height;
+    if (item.kind === 'smoke') {
+      g.fillStyle = pal.c; g.fillRect(0, 0, w, h);
+      const blobs = [[0.22, 0.66, 0.52, pal.a, 0.62], [0.52, 0.35, 0.52, pal.b, 0.5], [0.82, 0.62, 0.46, pal.a, 0.55], [0.64, 0.8, 0.34, pal.light, 0.35], [0.34, 0.24, 0.32, pal.b, 0.42]];
+      blobs.forEach(([x, y, r, col, a], i) => {
+        const px = (x + Math.sin(t * 0.33 + i * 1.7) * 0.09) * w;
+        const py = (y + Math.cos(t * 0.27 + i * 2.1) * 0.08) * h;
+        const rg = g.createRadialGradient(px, py, 0, px, py, r * w);
+        rg.addColorStop(0, shRgba(col, a)); rg.addColorStop(0.55, shRgba(col, a * 0.45)); rg.addColorStop(1, shRgba(col, 0));
+        g.fillStyle = rg; g.fillRect(0, 0, w, h);
+      });
+    } else if (item.kind === 'lines') {
+      const bg = g.createLinearGradient(0, 0, w, h);
+      bg.addColorStop(0, '#0b1018'); bg.addColorStop(1, pal.c || '#0c0f17');
+      g.fillStyle = bg; g.fillRect(0, 0, w, h);
+      if (item.mode === 'C') {
+        const cx = w / 2, cy = h / 2, s = 44;
+        const verts = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+        const ay = t * 0.8, ax = t * 0.55;
+        const p = verts.map(([x, y, z]) => {
+          const y1 = y * Math.cos(ax) - z * Math.sin(ax), z1 = y * Math.sin(ax) + z * Math.cos(ax);
+          const x2 = x * Math.cos(ay) + z1 * Math.sin(ay), z2 = -x * Math.sin(ay) + z1 * Math.cos(ay);
+          const k = 2.4 / (3.2 + z2);
+          return [cx + x2 * s * k * 1.7, cy + y1 * s * k * 1.7];
+        });
+        const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+        g.lineWidth = 1.4; g.strokeStyle = shRgba(pal.b, 0.75);
+        edges.forEach(([a, b]) => { g.beginPath(); g.moveTo(p[a][0], p[a][1]); g.lineTo(p[b][0], p[b][1]); g.stroke(); });
+        g.fillStyle = shRgba(pal.light, 0.85);
+        p.forEach(([x, y]) => { g.beginPath(); g.arc(x, y, 1.8, 0, Math.PI * 2); g.fill(); });
+      } else {
+        const bounce = item.mode === 'B';
+        g.lineCap = 'round';
+        for (let i = 0; i < 22; i++) {
+          const sp = 0.25 + (i % 5) * 0.08;
+          const ph = i * 1.37;
+          let x1, y1, x2, y2;
+          if (bounce) {
+            x1 = ((Math.sin(t * sp + ph) * 0.5 + 0.5) * w); y1 = ((Math.cos(t * sp * 0.8 + ph * 1.7) * 0.5 + 0.5) * h);
+            x2 = ((Math.sin(t * sp + ph + 1.1) * 0.5 + 0.5) * w); y2 = ((Math.cos(t * sp * 0.8 + ph * 1.7 + 1.4) * 0.5 + 0.5) * h);
+          } else {
+            const off = ((t * (22 + i * 7) + i * 41) % (w + 120)) - 60;
+            x1 = off; y1 = h - (i / 22) * h * 0.75 - 12;
+            x2 = off + 70 + (i % 4) * 14; y2 = y1 - (i % 3 - 1) * 26;
+          }
+          g.strokeStyle = shRgba(i % 3 === 0 ? pal.light : (i % 2 ? pal.a : pal.b), 0.25 + (i % 4) * 0.13);
+          g.lineWidth = i % 5 === 0 ? 1.8 : 1;
+          g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+        }
+      }
+    } else {
+      const bg = g.createLinearGradient(0, 0, w, h);
+      bg.addColorStop(0, pal.c); bg.addColorStop(0.55, pal.a); bg.addColorStop(1, pal.b);
+      g.fillStyle = bg; g.fillRect(0, 0, w, h);
+      for (let i = 0; i < 5; i++) {
+        const px = (0.5 + Math.sin(t * (0.22 + i * 0.05) + i * 1.9) * 0.38) * w;
+        const py = (0.5 + Math.cos(t * (0.19 + i * 0.04) + i * 1.3) * 0.38) * h;
+        const rad = 60 + i * 16;
+        const rg = g.createRadialGradient(px, py, 0, px, py, rad);
+        rg.addColorStop(0, shRgba(i % 2 ? pal.light : pal.b, 0.42));
+        rg.addColorStop(1, shRgba(pal.b, 0));
+        g.fillStyle = rg; g.fillRect(0, 0, w, h);
+      }
+      g.strokeStyle = shRgba(pal.light, 0.16); g.lineWidth = 1;
+      for (let i = 0; i < 4; i++) {
+        g.beginPath();
+        for (let x = 0; x <= w; x += 8) {
+          const y = h * (0.35 + i * 0.12) + Math.sin(x * 0.022 + t * (0.8 + i * 0.2) + i) * 10;
+          if (x === 0) g.moveTo(x, y); else g.lineTo(x, y);
+        }
+        g.stroke();
+      }
+    }
+  };
+  // Render a deterministic still thumbnail. This avoids a row of continuously
+  // running shader previews competing with the desktop renderer for WebView2/GPU.
+  draw(1200);
+}
+async function shResolveEntryAsset(entry, field) {
+  if (!entry) return '';
+  const value = entry[field] || '';
+  if (!value) return '';
+  if (entry.kind === 'we' || /^[a-z]:[\\/]/i.test(value) || /^\\\\/.test(value) || value[0] === '/') return assetUrl(value);
+  try { const root = await customRoot(); return assetUrl(root.replace(/[\\/]$/, '') + '/' + entry.name + '/' + value); }
+  catch (e) { return ''; }
+}
+function shWebThumb(src, holder) {
+  if (!src) return;
+  const entry = typeof src === 'object' ? src : null;
+  const frame = document.createElement('iframe');
+  frame.loading = 'lazy';
+  if (entry) shResolveEntryAsset(entry, entry.kind === 'we' ? 'webPath' : 'file').then(url => { if (url && frame.isConnected) frame.src = url; });
+  else frame.src = assetUrl(src);
+  frame.setAttribute('tabindex', '-1');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.setAttribute('scrolling', 'no');
+  frame.style.pointerEvents = 'none';
+  holder.appendChild(frame);
+}
+
+function shModeGradient(mode) {
+  if (mode === 'smoke') {
+    const pal = smokePalette;
+    return `linear-gradient(140deg, ${rgbToHex(...pal.dark)}, ${rgbToHex(...pal.mid)} 48%, ${rgbToHex(...pal.bright)})`;
+  }
+  if (isShaderMode(mode)) {
+    const st = bgSetting(mode);
+    const keys = modeColorKeys(mode);
+    const cs = keys.map(k => st[k] || '#333').slice(0, 4);
+    while (cs.length < 2) cs.push('#111');
+    return `linear-gradient(140deg, ${cs.join(', ')})`;
+  }
+  return 'linear-gradient(140deg, #1a1a20, #0b0b0e)';
+}
+
+async function shVideoThumb(entry, holder) {
+  const field = entry.kind === 'we' ? 'videoPath' : 'file';
+  const src = await shResolveEntryAsset(entry, field);
+  if (!src || !holder.isConnected) return;
+  const v = document.createElement('video');
+  v.muted = true; v.defaultMuted = true; v.preload = 'metadata'; v.playsInline = true; v.loop = true;
+  v.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:linear-gradient(135deg,#152238,#080b12);';
+  holder.innerHTML = '';
+  holder.appendChild(v);
+  v.addEventListener('canplay', () => { if (v.dataset.visible === '1' && !document.hidden) { const p = v.play(); if (p && p.catch) p.catch(() => {}); } }, { once: true });
+  v.addEventListener('error', () => { if (holder.contains(v)) { v.remove(); const mark = document.createElement('span'); mark.className = 'sh-bg-mono'; mark.textContent = 'VIDEO'; holder.appendChild(mark); } });
+  v.src = src;
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver(entries => entries.forEach(e => {
+      if (!e.target.isConnected) { io.unobserve(e.target); return; }
+      e.target.dataset.visible = e.isIntersecting ? '1' : '0';
+      if (!e.isIntersecting || document.hidden) e.target.pause();
+      else if (e.target.readyState >= 2) { const p = e.target.play(); if (p && p.catch) p.catch(() => {}); }
+    }), { threshold: 0.15 });
+    io.observe(v);
+  } else { v.dataset.visible = '1'; v.addEventListener('canplay', () => { const p = v.play(); if (p && p.catch) p.catch(() => {}); }, { once: true }); }
+}
+
+async function shSceneThumb(entry, holder) {
+  if (!entry.previewPath) { holder.innerHTML = '<span class="sh-bg-mono">WE</span>'; return; }
+  const key = entry.previewPath;
+  if (shPreviewCache.has(key)) {
+    const img = document.createElement('img'); img.src = shPreviewCache.get(key);
+    holder.innerHTML = '';
+    holder.appendChild(img);
+    return;
+  }
+  try {
+    const raw = await tauriInvoke('read_we_scene_preview', { path: entry.previewPath });
+    const buf = asArrayBuffer(raw);
+    if (!buf) throw new Error('no preview');
+    const ext = (entry.previewPath.split('.').pop() || 'gif').toLowerCase();
+    const mime = ext === 'png' ? 'image/png' : (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/gif';
+    const url = URL.createObjectURL(new Blob([buf], { type: mime }));
+    shPreviewCache.set(key, url);
+    const img = document.createElement('img'); img.src = url;
+    holder.innerHTML = '';
+    holder.appendChild(img);
+  } catch (e) {
+    const img = document.createElement('img');
+    img.src = assetUrl(entry.previewPath);
+    img.addEventListener('error', () => { if (img.isConnected) holder.innerHTML = '<span class="sh-bg-mono">WE</span>'; }, { once: true });
+    holder.innerHTML = ''; holder.appendChild(img);
+  }
+}
+
+function shRenderStrip() {
+  const strip = document.getElementById('shBgStrip');
+  if (!strip) return;
+  shStopMiniAnims();
+  strip.innerHTML = '';
+  shAllBackgrounds().forEach(item => {
+    const card = document.createElement('button');
+    card.className = 'sh-bg-card' + (item.mode === bgMode ? ' sel' : '');
+    card.title = item.name;
+    const thumb = document.createElement('span');
+    thumb.className = 'sh-bg-thumb';
+    thumb.style.background = shModeGradient(item.mode);
+    const mono = document.createElement('span');
+    mono.className = 'sh-bg-mono';
+    mono.textContent = item.mono || '◈';
+    if (item.kind === 'shader' || item.kind === 'smoke' || item.kind === 'lines') thumb.appendChild(mono);
+    card.appendChild(thumb);
+    const name = document.createElement('span');
+    name.className = 'sh-bg-name';
+    name.textContent = item.name;
+    name.title = item.name;
+    card.appendChild(name);
+    const kind = document.createElement('span');
+    kind.className = 'sh-bg-kind';
+    kind.textContent = shKindLabel(item);
+    card.appendChild(kind);
+    card.addEventListener('click', () => {
+      bgMode = item.mode;
+      shQueueSave();
+      shRenderStrip();
+      shRenderBgSettings();
+    });
+    strip.appendChild(card);
+
+    if (item.kind === 'smoke' || item.kind === 'lines' || item.kind === 'shader') shMiniPreview(item, thumb);
+    else if (item.kind === 'we-scene') shSceneThumb(item.entry, thumb);
+    else if (item.kind === 'we-video' || item.kind === 'video') shVideoThumb(item.entry, thumb);
+    else if (item.kind === 'we-web') {
+      if (item.entry && item.entry.previewPath) shSceneThumb(item.entry, thumb);
+      else if (item.entry && item.entry.webPath) shWebThumb(item.entry, thumb);
+    } else if (item.kind === 'html' && item.entry && item.entry.file) shWebThumb(item.entry, thumb);
+    else if (item.kind === 'image' && item.entry && item.entry.file) {
+      const img = document.createElement('img');
+      shResolveEntryAsset(item.entry, 'file').then(url => { if (url && img.isConnected) img.src = url; });
+      img.addEventListener('error', () => { img.remove(); thumb.appendChild(mono); });
+      thumb.innerHTML = '';
+      thumb.appendChild(img);
+    }
+  });
+
+  const add = document.createElement('button');
+  add.className = 'sh-bg-card sh-bg-add';
+  add.innerHTML = '<span class="sh-bg-thumb"><span>+</span></span><span class="sh-bg-name">Добавить фон</span><span class="sh-bg-kind">видео · картинка · WE</span>';
+  add.addEventListener('click', shAddBackgroundDialog);
+  strip.appendChild(add);
+}
+
+/* ============================================================
+   BACKGROUND SETTINGS CARD
+   ============================================================ */
+function shUpdateSelectedThumb() {
+  const strip = document.getElementById('shBgStrip');
+  if (!strip) return;
+  const thumb = strip.querySelector('.sh-bg-card.sel .sh-bg-thumb');
+  if (thumb) thumb.style.background = shModeGradient(bgMode);
+}
+
+function shColorRow(label, hex, onChange) {
+  const row = document.createElement('div');
+  row.className = 'sh-color-row';
+  const name = document.createElement('span'); name.textContent = label;
+  const sw = document.createElement('div'); sw.className = 'sh-swatch'; sw.style.background = hex;
+  let current = hex;
+  sw.addEventListener('click', () => openColorPicker(sw, current, (next) => {
+    current = next;
+    sw.style.background = next;
+    onChange(next);
+    shQueueSave();
+    // Repaint the selected thumbnail only — rebuilding the whole carousel on
+    // every picker move made the settings window janky.
+    shUpdateSelectedThumb();
+  }));
+  row.appendChild(name); row.appendChild(sw);
+  return row;
+}
+
+function shRenderBgSettings() {
+  const box = document.getElementById('shBgSettings');
+  if (!box) return;
+  box.innerHTML = '';
+  const item = shBgByMode(bgMode);
+  if (!item) { box.innerHTML = '<div class="sh-empty-tip">Фон не выбран. Добавьте видео, картинку или сцену Wallpaper Engine.</div>'; return; }
+  const entry = item.entry || null;
+  const isWe = item.kind === 'we-scene' || item.kind === 'we-video' || item.kind === 'we-web';
+  const isSmoke = item.kind === 'smoke';
+  const isShader = item.kind === 'shader';
+  const isCustom = !!entry && !isWe;
+
+  const card = document.createElement('div');
+  card.className = 'sh-card';
+  const head = document.createElement('div');
+  head.className = 'sh-mode-head';
+  const headL = document.createElement('div');
+  headL.innerHTML = '<div class="sh-mode-name"></div><div class="sh-mode-type"></div>';
+  headL.querySelector('.sh-mode-name').textContent = entry ? (entry.title || entry.name) : item.name;
+  headL.querySelector('.sh-mode-type').textContent =
+    isWe ? (item.kind === 'we-video' ? 'Wallpaper Engine · video' : item.kind === 'we-web' ? 'Wallpaper Engine · web' : 'Wallpaper Engine · scene')
+    : isCustom ? ('Свой фон · ' + entry.kind)
+    : isSmoke ? 'Встроенный фон · smoke'
+    : isShader ? 'Встроенный фон · shader'
+    : 'Встроенный фон';
+  head.appendChild(headL);
+  if (isCustom || isWe) {
+    const del = document.createElement('button');
+    del.className = 'sh-btn danger small';
+    del.textContent = 'Удалить';
+    del.addEventListener('click', () => shDeleteBackground(entry));
+    head.appendChild(del);
+  }
+  card.appendChild(head);
+
+  if (isSmoke) {
+    const colors = document.createElement('div'); colors.className = 'sh-colors';
+    [['dark', 'Тёмный'], ['mid', 'Средний'], ['bright', 'Яркий'], ['white', 'Свет']].forEach(([k, label]) => {
+      const hex = rgbToHex(...smokePalette[k]);
+      colors.appendChild(shColorRow(label, hex, (next) => {
+        const rgb = hexToRgb(next); if (!rgb) return;
+        smokePalette[k] = rgb;
+        syncSmokeUniforms();
+      }));
+    });
+    card.appendChild(colors);
+    card.appendChild(shPresetsBlock('smoke'));
+    card.appendChild(shSpeedBlock('smoke'));
+  } else if (isShader) {
+    const colors = document.createElement('div'); colors.className = 'sh-colors';
+    (SHADER_COLOR_KEYS[bgMode] || []).forEach(([k, label]) => {
+      const st = bgSetting(bgMode);
+      colors.appendChild(shColorRow(label, st[k] || '#888888', (next) => { st[k] = next; }));
+    });
+    card.appendChild(colors);
+    card.appendChild(shPresetsBlock(bgMode));
+    card.appendChild(shSpeedBlock(bgMode));
+  } else if (entry && entry.kind === 'video') {
+    card.appendChild(shSpeedBlock(bgMode, entry));
+    card.appendChild(shBlurBlock(entry));
+  } else if (entry && entry.kind === 'image') {
+    card.appendChild(shBlurBlock(entry));
+  } else if (entry && entry.kind === 'html') {
+    const hint = document.createElement('div');
+    hint.className = 'sh-custom-hint';
+    hint.textContent = 'HTML-фон управляется собственной страницей. Цвета и скорость недоступны.';
+    card.appendChild(hint);
+  } else if (isWe) {
+    if (item.kind === 'we-web') {
+      const holder = document.createElement('div');
+      holder.className = 'sh-custom-hint';
+      holder.style.cssText = 'position:relative;width:100%;height:200px;overflow:hidden;border-radius:10px;border:1px solid #202026;margin-top:12px;background:#07090e;padding:0';
+      if (entry && entry.previewPath) shSceneThumb(entry, holder);
+      else if (entry && entry.webPath) shWebThumb(entry.webPath, holder);
+      card.appendChild(holder);
+      const hint = document.createElement('div');
+      hint.className = 'sh-custom-hint';
+      hint.textContent = 'HTML-обои Wallpaper Engine. Страница работает как живой фон, её настройки задаются внутри самой страницы.';
+      card.appendChild(hint);
+    } else card.appendChild(shWeBlock(entry, item.kind === 'we-video'));
+  } else {
+    const hint = document.createElement('div');
+    hint.className = 'sh-custom-hint';
+    hint.textContent = 'У этого встроенного фона нет отдельных настроек.';
+    card.appendChild(hint);
+  }
+
+  // Quality is global and always available under the selected wallpaper.
+  const qSep = document.createElement('div');
+  qSep.style.cssText = 'height:1px;background:#1a1a1f;margin:15px 0 4px';
+  card.appendChild(qSep);
+  const qRow = document.createElement('div');
+  qRow.className = 'sh-row';
+  qRow.innerHTML = '<div><div class="sh-row-label">Качество фона</div><div class="sh-row-hint">Разрешение и FPS отрисовки рабочего стола.</div></div>';
+  const qSel = document.createElement('select');
+  qSel.className = 'sh-select';
+  [['eco', 'Eco · 30 FPS · 0.5×'], ['normal', 'Normal · 30 FPS · 0.75×'], ['high', 'High · 60 FPS · 1×']].forEach(([v, t]) => {
+    const o = document.createElement('option'); o.value = v; o.textContent = t; qSel.appendChild(o);
+  });
+  qSel.value = wallQuality;
+  qSel.addEventListener('change', () => { wallQuality = qSel.value; shQueueSave(); });
+  qRow.appendChild(qSel);
+  card.appendChild(qRow);
+  box.appendChild(card);
+}
+
+function shPresetsBlock(mode) {
+  const wrap = document.createElement('div');
+  wrap.innerHTML = '<div class="sh-h2" style="margin:16px 0 2px">Пресеты</div><div class="sh-presets"></div><div class="sh-row-hint" style="margin-top:6px">Левый клик — применить. Правый клик — сохранить текущие цвета в пресет.</div>';
+  const grid = wrap.querySelector('.sh-presets');
+  ensurePresets(mode);
+  const st = bgSetting(mode);
+  st.presets.forEach((colors, idx) => {
+    const d = document.createElement('div');
+    d.className = 'sh-preset';
+    d.style.background = `linear-gradient(90deg, ${colors.join(',')})`;
+    d.title = 'Пресет ' + (idx + 1);
+    d.addEventListener('click', () => {
+      applyModeColors(mode, colors.slice());
+      shQueueSave();
+      shRenderBgSettings();
+      shRenderStrip();
+    });
+    d.addEventListener('contextmenu', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      st.presets[idx] = modeColors(mode);
+      d.style.background = `linear-gradient(90deg, ${st.presets[idx].join(',')})`;
+      shQueueSave();
+    });
+    grid.appendChild(d);
+  });
+  return wrap;
+}
+
+function shSpeedBlock(mode, entry) {
+  const wrap = document.createElement('div');
+  wrap.className = 'sh-row';
+  const isCustom = !!entry;
+  const isSmoke = mode === 'smoke';
+  let val = 1;
+  if (isCustom) val = (entry.speed && entry.speed > 0) ? entry.speed : 1;
+  else if (isSmoke) val = smokeSpeed / 0.25;
+  else val = bgSetting(mode).speed !== undefined ? bgSetting(mode).speed : 1;
+  wrap.innerHTML = '<div><div class="sh-row-label">Скорость</div><div class="sh-row-hint">Темп анимации фона.</div></div>';
+  const right = document.createElement('div');
+  right.style.cssText = 'display:flex;align-items:center;gap:10px';
+  const range = document.createElement('input');
+  range.type = 'range'; range.className = 'sh-range';
+  range.min = '0'; range.max = '200'; range.step = '1'; range.value = String(Math.round(val * 100));
+  const out = document.createElement('span');
+  out.className = 'sh-row-value'; out.textContent = val.toFixed(2) + '×';
+  range.addEventListener('input', () => {
+    const v = parseInt(range.value, 10) / 100;
+    out.textContent = v.toFixed(2) + '×';
+    if (isCustom) entry.speed = v;
+    else if (isSmoke) smokeSpeed = v * 0.25;
+    else bgSetting(mode).speed = v;
+    shQueueSave();
+  });
+  right.appendChild(range); right.appendChild(out);
+  wrap.appendChild(right);
+  return wrap;
+}
+
+function shBlurBlock(entry) {
+  const wrap = document.createElement('div');
+  wrap.className = 'sh-row';
+  wrap.innerHTML = '<div><div class="sh-row-label">Размытие</div><div class="sh-row-hint">Мягкость пользовательского фона.</div></div>';
+  const right = document.createElement('div');
+  right.style.cssText = 'display:flex;align-items:center;gap:10px';
+  const range = document.createElement('input');
+  range.type = 'range'; range.className = 'sh-range';
+  range.min = '0'; range.max = '40'; range.step = '1'; range.value = String(entry.blur || 0);
+  const out = document.createElement('span');
+  out.className = 'sh-row-value'; out.textContent = (entry.blur || 0) + 'px';
+  range.addEventListener('input', () => {
+    entry.blur = parseInt(range.value, 10) || 0;
+    out.textContent = entry.blur + 'px';
+    shQueueSave();
+  });
+  right.appendChild(range); right.appendChild(out);
+  wrap.appendChild(right);
+  return wrap;
+}
+
+function shWeBlock(entry, isVideo) {
+  const wrap = document.createElement('div');
+
+  if (isVideo) {
+    const holder = document.createElement('div');
+    holder.className = 'sh-we-preview';
+    holder.style.cssText = 'position:relative;width:100%;height:190px;background:#08080b;overflow:hidden;border-radius:10px;margin-top:12px';
+    wrap.appendChild(holder);
+    shVideoThumb(entry, holder);
+    const hint = document.createElement('div');
+    hint.className = 'sh-custom-hint';
+    hint.textContent = 'Видео-обои Wallpaper Engine. Пользовательских настроек у видео нет.';
+    wrap.appendChild(hint);
+    return wrap;
+  }
+
+  const note = document.createElement('div');
+  note.className = 'sh-custom-hint';
+  note.textContent = 'Настройки автора сцены. Изменения применяются к рабочему столу сразу.';
+  wrap.appendChild(note);
+
+  const list = document.createElement('div');
+  list.className = 'we-props sh-we-props';
+  wrap.appendChild(list);
+
+  loadWeSceneProps(entry).then((meta) => {
+    if (!meta) {
+      list.innerHTML = '<div class="we-props-empty">Настройки этой сцены недоступны.</div>';
+      return;
+    }
+    const render = () => {
+      weRenderSceneSettings(list, entry, meta, (key, val, commit) => {
+        weSceneSetProp(entry, meta, key, val, false);
+        // Live sync to the desktop renderer. The desktop applies weProps and
+        // forwards them into the isolated scene iframe.
+        shLiveSave();
+        if (commit) {
+          const vt = list.scrollTop;
+          render();
+          list.scrollTop = vt;
+        }
+      });
+    };
+    render();
+  }).catch(() => {
+    list.innerHTML = '<div class="we-props-empty">Настройки этой сцены недоступны.</div>';
+  });
+  return wrap;
+}
+
+async function shDeleteBackground(entry) {
+  if (!entry) return;
+  const yes = await shConfirm('Удалить фон «' + (entry.title || entry.name) + '»? Скопированные файлы будут удалены с диска.');
+  if (!yes) return;
+  try {
+    if (bgMode === 'custom:' + entry.name) bgMode = 'smoke';
+    if (entry.kind === 'we') await tauriInvoke('delete_we_scene', { path: entry.path });
+    else await tauriInvoke('delete_custom_background', { name: entry.name });
+    customBgs = customBgs.filter(b => b.name !== entry.name);
+    shSaveNow();
+    shRenderStrip();
+    shRenderBgSettings();
+    shToast('Фон удалён: ' + entry.name);
+  } catch (e) {
+    shToast('Не удалось удалить фон: ' + e, true);
+  }
+}
+
+/* ============================================================
+   DIALOGS + ADD FLOW
+   ============================================================ */
+function shOpenModal(html) {
+  const back = document.createElement('div');
+  back.className = 'sh-modal-backdrop';
+  back.innerHTML = '<div class="sh-modal">' + html + '</div>';
+  document.body.appendChild(back);
+  shLocalize();
+  let resolveFn = null;
+  const promise = new Promise(res => { resolveFn = res; });
+  const key = e => { if (e.key === 'Escape') close(null); };
+  const close = v => {
+    if (!back.isConnected) return;
+    document.removeEventListener('keydown', key);
+    back.remove();
+    resolveFn(v);
+  };
+  document.addEventListener('keydown', key);
+  back.addEventListener('mousedown', e => { if (e.target === back) close(null); });
+  back.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => close(null)));
+  back._close = close;
+  return { back, close, promise };
+}
+function shModal(html) { return shOpenModal(html).promise; }
+
+async function shConfirm(message) {
+  const m = shOpenModal('<h3>Подтверждение</h3><p></p><div class="sh-modal-actions"><button class="sh-btn" data-close>Отмена</button><button class="sh-btn danger" id="shConfirmYes">Удалить</button></div>');
+  const msg = m.back.querySelector('p');
+  if (msg) msg.textContent = message;
+  shLocalize();
+  const yes = m.back.querySelector('#shConfirmYes');
+  if (yes) yes.addEventListener('click', () => m.close(true));
+  return m.promise;
+}
+
+function shAskName(defaultName) {
+  const m = shOpenModal('<h3>Название фона</h3><p>Под этим именем фон появится в карусели.</p><input class="sh-input" id="shNameInput" style="width:100%"><div class="sh-modal-actions"><button class="sh-btn" data-close>Отмена</button><button class="sh-btn primary" id="shNameOk">Добавить</button></div>');
+  const inp = m.back.querySelector('#shNameInput');
+  const ok = m.back.querySelector('#shNameOk');
+  if (inp) { inp.value = defaultName || ''; setTimeout(() => { inp.focus(); inp.select(); }, 20); }
+  const finish = v => m.close((v || '').trim() || null);
+  if (ok) ok.addEventListener('click', () => finish(inp.value));
+  if (inp) inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(inp.value); }
+  });
+  return m.promise;
+}
+
+function shAddBackgroundDialog() {
+  const m = shOpenModal(`
+    <h3>Добавить фон</h3>
+    <p>Видео, картинка, HTML или готовая сцена Wallpaper Engine.</p>
+    <div class="sh-modal-list">
+      <button class="sh-modal-choice" id="shAddFile"><span class="mc-ico">▧</span><span><span class="mc-t">Файл</span><span class="mc-d">MP4 / WebM / GIF / PNG / JPG / HTML / .zip</span></span></button>
+      <button class="sh-modal-choice" id="shAddFolder"><span class="mc-ico">WE</span><span><span class="mc-t">Папка Wallpaper Engine</span><span class="mc-d">Папка с scene.pkg и project.json</span></span></button>
+      <button class="sh-modal-choice" id="shAddZip"><span class="mc-ico">ZIP</span><span><span class="mc-t">Архив Wallpaper Engine</span><span class="mc-d">.zip из мастерской или VSTHEMES</span></span></button>
+    </div>
+    <div class="sh-modal-actions"><button class="sh-btn" data-close>Отмена</button></div>`);
+  const fileBtn = m.back.querySelector('#shAddFile');
+  const folderBtn = m.back.querySelector('#shAddFolder');
+  const zipBtn = m.back.querySelector('#shAddZip');
+  if (fileBtn) fileBtn.addEventListener('click', () => { m.close(null); shAddFileFlow(); });
+  if (folderBtn) folderBtn.addEventListener('click', () => { m.close(null); shPickWeFlow('folder'); });
+  if (zipBtn) zipBtn.addEventListener('click', () => { m.close(null); shPickWeFlow('zip'); });
+}
+
+async function shAddFileFlow() {
+  let picked = null;
+  try { picked = await tauriInvoke('pick_background_file', {}); }
+  catch (e) { shToast('Диалог не открылся: ' + e, true); return; }
+  if (!picked || !picked.path) return;
+  if (/\.zip$/i.test(picked.path)) { await shImportWe(picked.path, 'zip', picked.name); return; }
+  const name = await shAskName(picked.name || 'Новый фон');
+  if (!name) return;
+  shToast('Копирую файл…');
+  try {
+    const added = await tauriInvoke('add_custom_background', { name: name, srcPath: picked.path });
+    const kind = added.kind || (isVideoExt(added.file) ? 'video' : (isImageExt(added.file) ? 'image' : 'html'));
+    customBgs = customBgs.filter(b => b.name !== added.name);
+    customBgs.push({ name: added.name, file: added.file, kind: kind, speed: 1.0, blur: 0 });
+    bgMode = 'custom:' + added.name;
+    shSaveNow();
+    shRenderStrip(); shRenderBgSettings();
+    shToast('Фон добавлен: ' + added.name);
+  } catch (e) { shToast('Не удалось добавить фон: ' + e, true); }
+}
+
+async function shPickWeFlow(kind) {
+  let picked = null;
+  try { picked = await tauriInvoke(kind === 'zip' ? 'pick_we_scene_zip' : 'pick_we_scene_folder', {}); }
+  catch (e) { shToast('Диалог не открылся: ' + e, true); return; }
+  if (!picked || !picked.path) return;
+  await shImportWe(picked.path, kind, picked.name);
+}
+
+async function shImportWe(srcPath, kind, defaultName) {
+  const name = await shAskName(defaultName || 'Wallpaper Engine');
+  if (!name) return;
+  shToast('Распаковываю и читаю сцену…');
+  try {
+    const info = await tauriInvoke('import_we_scene', { srcPath: srcPath });
+    const entry = addWeEntry(info, name);
+    bgMode = 'custom:' + entry.name;
+    shSaveNow();
+    shRenderStrip(); shRenderBgSettings();
+    shToast('Обои Wallpaper Engine: ' + (info.title || entry.name));
+  } catch (e) { shToast('Не удалось импортировать сцену: ' + e, true); }
+}
+
+/* ============================================================
+   WINDOWS PAGE
+   ============================================================ */
+function shSetSwitch(el, on) { if (el) el.classList.toggle('on', !!on); }
+
+function shRenderWindowsPage() {
+  const grid = document.getElementById('shStyleGrid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  SH_STYLE_INFO.forEach(s => {
+    const card = document.createElement('button');
+    card.className = 'sh-style' + (windowStyle === s.id ? ' sel' : '');
+    card.dataset.style = s.id;
+    card.innerHTML =
+      '<span class="sh-style-preview"><span class="sp-win"><span class="sp-bar"><i class="sp-dot"></i></span></span></span>' +
+      '<span class="sh-style-label"></span><span class="sh-style-desc"></span>';
+    card.querySelector('.sh-style-label').textContent = s.name;
+    card.querySelector('.sh-style-desc').textContent = s.desc;
+    card.addEventListener('click', () => {
+      windowStyle = s.id;
+      applyWindowAppearance();
+      applyWinStyle();
+      shQueueSave();
+      shRenderWindowsPage();
+    });
+    grid.appendChild(card);
+  });
+
+  const stage = document.getElementById('shPreviewStage');
+  if (stage && !stage.querySelector('#shDemoWin')) {
+    stage.innerHTML = '<canvas id="shStageBg" aria-hidden="true"></canvas>' +
+      '<div class="win sh-demo-win" id="shDemoWin"><div class="win-bar"><span class="win-title">windpaper · preview</span><span>—　□　×</span></div>' +
+      '<div class="win-body"><div class="demo-title">WINDOW MATERIAL</div><div class="demo-lines"><i></i><i></i><i></i></div></div></div>' +
+      '<span class="sh-demo-hint">Так будет выглядеть выбранный материал окна на рабочем столе</span>';
+  }
+  if (stage && stage.querySelector('#shDemoWin')) shStartStagePreview();
+
+  shSetSwitch(document.getElementById('shChromeSwitch'), windowChrome);
+  shSetSwitch(document.getElementById('shBorderSwitch'), windowBorder);
+  shSetSwitch(document.getElementById('shMergeSwitch'), liquidMerge);
+  const colorSw = document.getElementById('shWinColor');
+  if (colorSw) colorSw.style.background = winColor;
+  const tint = document.getElementById('shWinTint');
+  const tintVal = document.getElementById('shWinTintVal');
+  if (tint) tint.value = String(winTint);
+  if (tintVal) tintVal.textContent = String(winTint);
+  const blur = document.getElementById('shWinBlur');
+  const blurVal = document.getElementById('shWinBlurVal');
+  if (blur) blur.value = String(windowBlur);
+  if (blurVal) blurVal.textContent = String(windowBlur);
+  const demo = document.getElementById('shDemoWin');
+  if (demo) demo.style.setProperty('--win-blur', windowBlur + 'px');
+  const tuningBox = document.getElementById('shStyleTuning');
+  if (tuningBox) {
+    const defaults = SH_STYLE_DEFAULTS[windowStyle] || SH_STYLE_DEFAULTS.classic;
+    const tuning = styleTuning[windowStyle] || defaults;
+    tuningBox.innerHTML = '<div class="sh-card sh-tuning-card"><div class="sh-tuning-head"><b>Настройка стиля · ' + windowStyle + '</b><button class="sh-btn small" id="shTuneReset">Сбросить</button></div>' +
+      '<div class="sh-row"><div><div class="sh-row-label">Скругление углов</div><div class="sh-row-hint">Радиус углов окон в этом стиле.</div></div><div><input class="sh-range" id="shTuneRadius" type="range" min="0" max="40" value="' + tuning.radius + '"><span class="sh-row-value" id="shTuneRadiusVal">' + tuning.radius + 'px</span></div></div>' +
+      '<div class="sh-row"><div><div class="sh-row-label">Свечение</div><div class="sh-row-hint">Цветной ореол вокруг окон.</div></div><div><input class="sh-range" id="shTuneGlow" type="range" min="0" max="100" value="' + tuning.glow + '"><span class="sh-row-value" id="shTuneGlowVal">' + tuning.glow + '%</span></div></div></div>' +
+      (windowStyle === 'liquid' ? '<div class="sh-card sh-tuning-card"><div class="sh-tuning-head"><b>Liquid Glass · параметры материала окна</b></div>' +
+        '<div class="sh-row"><div><div class="sh-row-label">Размытие фона</div><div class="sh-row-hint">Интенсивность стекла внутри рамки.</div></div><div><input class="sh-range" data-lens="blur" type="range" min="0" max="24" step="1" value="' + liquidLens.blur + '"><span class="sh-row-value">' + liquidLens.blur + 'px</span></div></div>' +
+        '<div class="sh-row"><div><div class="sh-row-label">Блик края</div><div class="sh-row-hint">Яркость тонкой кромки окна.</div></div><div><input class="sh-range" data-lens="specular" type="range" min="0" max="2" step="0.05" value="' + liquidLens.specular + '"><span class="sh-row-value">' + liquidLens.specular + '</span></div></div></div>' : '');
+    const rad = tuningBox.querySelector('#shTuneRadius'), glow = tuningBox.querySelector('#shTuneGlow');
+    rad.oninput = () => { tuning.radius = Number(rad.value); tuningBox.querySelector('#shTuneRadiusVal').textContent = rad.value + 'px'; applyWindowAppearance(); shQueueSave(); };
+    glow.oninput = () => { tuning.glow = Number(glow.value); tuningBox.querySelector('#shTuneGlowVal').textContent = glow.value + '%'; applyWindowAppearance(); shQueueSave(); };
+    tuningBox.querySelector('#shTuneReset').onclick = () => { styleTuning[windowStyle] = Object.assign({}, defaults); shRenderWindowsPage(); applyWindowAppearance(); shQueueSave(); };
+    tuningBox.querySelectorAll('[data-lens]').forEach(input => input.addEventListener('input', () => {
+      const k = input.dataset.lens, n = Number(input.value); liquidLens[k] = n;
+      input.nextElementSibling.textContent = String(n) + (['width','height','radius'].includes(k) ? 'px' : '');
+      applyWindowAppearance();
+      shQueueSave();
+    }));
+  }
+  if (demo) { applyWinStyleTo(demo); demo.classList.toggle('nochrome', !windowChrome); demo.classList.toggle('noborder', !windowBorder); }
+  applyWindowAppearance();
+  applyWinStyle();
+}
+
+let shStageRaf = 0;
+function shStartStagePreview() {
+  const canvas = document.getElementById('shStageBg');
+  const stage = document.getElementById('shPreviewStage');
+  if (!canvas || !stage) return;
+  cancelAnimationFrame(shStageRaf); shStageRaf = 0;
+  stage.dataset.style = windowStyle;
+  stage.querySelectorAll('.sh-demo-win').forEach(win => {
+    win.style.setProperty('--win-blur', windowBlur + 'px');
+    applyWinStyleTo(win);
+    win.classList.toggle('nochrome', !windowChrome);
+    win.classList.toggle('noborder', !windowBorder);
+  });
+  if (!stage.dataset.dragBound) {
+    stage.dataset.dragBound = '1';
+    const demo = stage.querySelector('#shDemoWin'); let drag = null;
+    demo.addEventListener('pointerdown', e => { if (e.button !== 0 || e.target.closest('button')) return; const r = demo.getBoundingClientRect(), s = stage.getBoundingClientRect(); drag = { x: e.clientX-r.left, y: e.clientY-r.top, s }; demo.setPointerCapture(e.pointerId); demo.classList.add('dragging'); });
+    demo.addEventListener('pointermove', e => { if (!drag) return; const maxX = drag.s.width-demo.offsetWidth, maxY = drag.s.height-demo.offsetHeight; demo.style.left = Math.max(0,Math.min(maxX,e.clientX-drag.s.left-drag.x))+'px'; demo.style.top = Math.max(0,Math.min(maxY,e.clientY-drag.s.top-drag.y))+'px'; });
+    const end = () => { drag = null; demo.classList.remove('dragging'); };
+    demo.addEventListener('pointerup', end); demo.addEventListener('pointercancel', end);
+  }
+}
+function syncSettingsStageStyle() {
+  const demo = document.getElementById('shDemoWin'); if (!demo) return;
+  demo.style.setProperty('--win-blur', windowBlur + 'px');
+  applyWinStyleTo(demo);
+  demo.classList.toggle('nochrome', !windowChrome); demo.classList.toggle('noborder', !windowBorder);
+}
+
+/* ============================================================
+   DESKTOP / PERFORMANCE PAGES
+   ============================================================ */
+function shRenderWallpaperStatus() {
+  const el = document.getElementById('shWallpaperState');
+  if (!el) return;
+  el.textContent = shWallpaperMode ? 'фон рабочего стола' : 'обычное окно';
+  el.style.color = shWallpaperMode ? '#9ee8b8' : '#8d8d97';
+}
+async function shRefreshConfigs() {
+  try { shCfgNames = await tauriInvoke('list_named_configs', {}); }
+  catch (e) { shCfgNames = []; console.log('configs:', e); }
+  shRenderConfigsPage();
+}
+function shRenderConfigsPage() {
+  const list = document.getElementById('shCfgList'); if (!list) return;
+  list.innerHTML = '';
+  if (!shCfgNames.length) { list.innerHTML = '<div class="sh-config-empty">Сохранённых конфигов пока нет. Введите название выше и нажмите «Сохранить».</div>'; shLocalize(); return; }
+  shCfgNames.forEach(name => {
+    const row = document.createElement('div'); row.className = 'sh-config-item';
+    const info = document.createElement('div');
+    const title = document.createElement('div'); title.className = 'sh-config-name'; title.textContent = name;
+    const meta = document.createElement('div'); meta.className = 'sh-config-meta'; meta.textContent = 'Windpaper · ' + name;
+    info.append(title, meta);
+    const actions = document.createElement('div'); actions.className = 'sh-config-actions';
+    const load = document.createElement('button'); load.className = 'sh-btn small'; load.textContent = 'Загрузить';
+    load.onclick = async () => { try { const state = await tauriInvoke('load_named_config', { name }); shApplyStateObject(state, false); await shRefreshWeEntries(); if (state.autostart !== undefined) { shAutostartEnabled = !!state.autostart; await tauriInvoke('set_autostart', { enabled: shAutostartEnabled }); shSetSwitch(document.getElementById('shAutostart'), shAutostartEnabled); } shRenderAll(); shToast('Конфиг загружен: ' + name); } catch(e) { shToast('Не удалось загрузить конфиг: ' + e, true); } };
+    const exp = document.createElement('button'); exp.className = 'sh-btn small'; exp.textContent = 'Экспорт';
+    exp.onclick = async () => { try { const path = await tauriInvoke('export_config_json', { name }); shToast('Экспортировано: ' + path); } catch(e) { shToast('Не удалось экспортировать: ' + e, true); } };
+    const del = document.createElement('button'); del.className = 'sh-btn danger small'; del.textContent = 'Удалить';
+    del.onclick = async () => { if (!await shConfirm('Удалить конфиг «' + name + '»?')) return; try { await tauriInvoke('delete_named_config', { name }); await shRefreshConfigs(); shToast('Конфиг удалён: ' + name); } catch(e) { shToast('Не удалось удалить конфиг: ' + e, true); } };
+    actions.append(load, exp, del); row.append(info, actions); list.appendChild(row);
+  });
+  shLocalize();
+}
+async function shApplyImportedState(result, successText) {
+  if (!result) return;
+  shApplyStateObject(result.state, false);
+  await shRefreshWeEntries();
+  if (result.state.autostart !== undefined) { await tauriInvoke('set_autostart', { enabled: shAutostartEnabled }); shSetSwitch(document.getElementById('shAutostart'), shAutostartEnabled); }
+  shRenderAll();
+  shToast(successText + ': ' + result.path);
+}
+function shBindConfigEvents() {
+  const name = document.getElementById('shCfgName');
+  const save = document.getElementById('shCfgSaveBtn');
+  if (save) save.onclick = async () => {
+    const value = name ? name.value.trim() : '';
+    if (!value) { shToast('Введите название конфига', true); if (name) name.focus(); return; }
+    try { shAutostartEnabled = !!(await tauriInvoke('is_autostart_enabled', {})); const clean = await tauriInvoke('save_named_config', { name: value, patch: shPatch() }); if (name) name.value = ''; await shRefreshConfigs(); shToast('Конфиг сохранён: ' + clean); }
+    catch(e) { shToast('Не удалось сохранить конфиг: ' + e, true); }
+  };
+  if (name) name.onkeydown = e => { if (e.key === 'Enter') save && save.click(); };
+  const exportJson = document.getElementById('shCfgExportJson');
+  if (exportJson) exportJson.onclick = async () => { try { const path = await tauriInvoke('export_config_json', { config: shPatch() }); shToast('Экспортировано: ' + path); } catch(e) { shToast('Не удалось экспортировать: ' + e, true); } };
+  const importJson = document.getElementById('shCfgImportJson');
+  if (importJson) importJson.onclick = async () => { try { await shApplyImportedState(await tauriInvoke('import_config_json', {}), 'Импортировано'); } catch(e) { shToast('Не удалось импортировать: ' + e, true); } };
+  const exportZip = document.getElementById('shCfgExportZip');
+  if (exportZip) exportZip.onclick = async () => { try { const path = await tauriInvoke('export_all_zip', {}); shToast('Архив сохранён: ' + path); } catch(e) { shToast('Не удалось экспортировать: ' + e, true); } };
+  const importZip = document.getElementById('shCfgImportZip');
+  if (importZip) importZip.onclick = async () => { try { await shApplyImportedState(await tauriInvoke('import_all_zip', {}), 'Архив импортирован'); await shRefreshConfigs(); } catch(e) { shToast('Не удалось импортировать: ' + e, true); } };
+}
+function shRenderDesktopPage() {
+  shRefreshAutostart();
+}
+function shRenderNavValues() {
+  const root = document.getElementById('shRoot'); if (!root) return;
+  root.querySelectorAll('.sh-nav').forEach(b => b.classList.toggle('active', b.dataset.page === shActivePage));
+  root.querySelectorAll('.sh-page').forEach(p => p.classList.toggle('active', p.dataset.page === shActivePage));
+}
+function shRefreshAutostart() {
+  tauriInvoke('is_autostart_enabled', {}).then(en => { shAutostartEnabled = !!en; shSetSwitch(document.getElementById('shAutostart'), shAutostartEnabled); }).catch(() => {});
+}
+
+/* ============================================================
+   EVENTS
+   ============================================================ */
+function shBindEvents() {
+  document.querySelectorAll('.sh-nav').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const page = btn.dataset.page;
+      shActivePage = page;
+      document.querySelectorAll('.sh-nav').forEach(b => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.sh-page').forEach(p => p.classList.toggle('active', p.dataset.page === page));
+      const c = document.getElementById('shContent');
+      if (c) c.scrollTop = 0;
+      if (page === 'windows') shRenderWindowsPage();
+      if (page === 'desktop') shRenderDesktopPage();
+      if (page === 'configs') shRefreshConfigs();
+      if (page === 'settings') shRenderSettingsPage();
+    });
+  });
+
+  const minBtn = document.getElementById('shMinBtn');
+  const maxBtn = document.getElementById('shMaxBtn');
+  const closeBtn = document.getElementById('shCloseBtn');
+  if (minBtn) minBtn.addEventListener('click', () => tauriInvoke('minimize_settings_window', {}).catch(() => {}));
+  if (maxBtn) maxBtn.addEventListener('click', async () => {
+    try {
+      const max = await tauriInvoke('toggle_settings_maximize', {});
+      maxBtn.textContent = max ? '❐' : '□';
+      maxBtn.title = max ? 'Восстановить' : 'Развернуть';
+    } catch (e) {}
+  });
+  if (closeBtn) closeBtn.addEventListener('click', () => tauriInvoke('close_settings_window', {}).catch(() => {}));
+  const tb = document.getElementById('shTitlebar');
+  if (tb) tb.addEventListener('mousedown', e => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    e.preventDefault();
+    tauriInvoke('start_settings_drag', {}).catch(() => {});
+  });
+  if (tb) tb.addEventListener('dblclick', e => {
+    if (e.target.closest('button')) return;
+    if (maxBtn) maxBtn.click();
+  });
+
+  // Window appearance.
+  const chrome = document.getElementById('shChromeSwitch');
+  if (chrome) chrome.addEventListener('click', () => {
+    windowChrome = !windowChrome; shSetSwitch(chrome, windowChrome);
+    applyWindowAppearance(); shQueueSave();
+  });
+  const border = document.getElementById('shBorderSwitch');
+  if (border) border.addEventListener('click', () => {
+    windowBorder = !windowBorder; shSetSwitch(border, windowBorder);
+    applyWindowAppearance(); shQueueSave();
+  });
+  const merge = document.getElementById('shMergeSwitch');
+  if (merge) merge.addEventListener('click', () => {
+    liquidMerge = !liquidMerge; shSetSwitch(merge, liquidMerge);
+    applyWindowAppearance(); shQueueSave();
+  });
+  const colorSw = document.getElementById('shWinColor');
+  if (colorSw) colorSw.addEventListener('click', () => {
+    openColorPicker(colorSw, winColor, (hex) => {
+      winColor = hex;
+      colorSw.style.background = hex;
+      applyWinStyle(); shQueueSave();
+    });
+  });
+  const tint = document.getElementById('shWinTint');
+  if (tint) tint.addEventListener('input', () => {
+    winTint = parseInt(tint.value, 10) || 0;
+    const v = document.getElementById('shWinTintVal'); if (v) v.textContent = String(winTint);
+    applyWinStyle(); shQueueSave();
+  });
+  const blur = document.getElementById('shWinBlur');
+  if (blur) blur.addEventListener('input', () => {
+    windowBlur = parseInt(blur.value, 10) || 0;
+    const v = document.getElementById('shWinBlurVal'); if (v) v.textContent = String(windowBlur);
+    syncSettingsStageStyle();
+    shQueueSave();
+  });
+
+  const accentSw = document.getElementById('shAccentSwatch');
+  if (accentSw) accentSw.onclick = () => openColorPicker(accentSw, settingsAccent, hex => { settingsAccent = hex; shQueueSave(); applySettingsLook(); shRenderSettingsPage(); });
+  const langSeg = document.getElementById('shLangSeg');
+  if (langSeg) langSeg.onclick = e => { const b = e.target.closest('[data-lang]'); if (!b) return; uiLang = b.dataset.lang; shQueueSave(); shRenderSettingsPage(); applySettingsLook(); };
+  const themeSeg = document.getElementById('shThemeSeg');
+  if (themeSeg) themeSeg.onclick = e => { const b = e.target.closest('[data-theme]'); if (!b) return; uiTheme = b.dataset.theme; shQueueSave(); shRenderSettingsPage(); applySettingsLook(); };
+
+  // Desktop page.
+  const editBtn = document.getElementById('shEditBtn');
+  if (editBtn) editBtn.addEventListener('click', async () => {
+    try {
+      await tauriInvoke('enter_editor_mode', {});
+      shToast('Редактор открыт — рабочий стол поверх иконок');
+    } catch (e) { shToast('Не удалось открыть редактор: ' + e, true); }
+  });
+  const autostart = document.getElementById('shAutostart');
+  if (autostart) autostart.addEventListener('click', async () => {
+    const next = !autostart.classList.contains('on');
+    shSetSwitch(autostart, next);
+    try { await tauriInvoke('set_autostart', { enabled: next }); shAutostartEnabled = next; shQueueSave(); }
+    catch (e) { shSetSwitch(autostart, !next); shToast('Автозапуск: ' + e, true); }
+  });
+  shBindConfigEvents();
+}
+
+/* ============================================================
+   INIT
+   ============================================================ */
+let shInitStarted = false;
+async function initSettingsMode() {
+  if (shInitStarted) return;
+  shInitStarted = true;
+  document.body.classList.add('settings-mode');
+  shBuildShell();
+  shBindEvents();
+  try {
+    await shLoadState();
+    await shRefreshWeEntries();
+  } catch (e) { console.log('settings load:', e); }
+  shRenderAll();
+  try { shWallpaperMode = await tauriInvoke('get_wallpaper_mode', {}); } catch (e) {}
+  shRefreshAutostart();
+  shRefreshConfigs();
+  shBindSync();
+}
+
 function resize() { resize2d(); resizeSmoke(); resizeShader(); }
-addEventListener('resize', () => { resize(); if (autoLayout) tileWindows(); });
-createRandom(); createCube(); createBounce(); setBgMode(bgMode); resize();
+
+
+addEventListener('resize', () => { resize(); if (autoLayout) tileWindows(); queueMergeRender(); });
+if (!SETTINGS_MODE) {
+  createRandom(); createCube(); createBounce(); setBgMode(bgMode); resize();
+}
 
 addEventListener('load', async () => {
+  if (SETTINGS_MODE) {
+    initSettingsMode();
+    return;
+  }
+  document.body.classList.add('desk-mode');
+  // Old builds stored the settings/background windows in settings.json. They
+  // are no longer desktop widgets: their controls live in the tray window.
+  document.querySelectorAll('#ctxMenu .ctx-item[data-type="settings"], #ctxMenu .ctx-item[data-type="background"]').forEach(el => el.remove());
   const loaded = await loadState();
   if (!loaded) {
     booting = false;
     setBgMode(bgMode);
     createWindow('clock'); setTimeout(() => createWindow('system'), 100); setTimeout(() => createWindow('calendar'), 200);
   }
+  applyWindowAppearance();
+  applyWinStyle();
+  if (autoLayout) tileWindows();
+  bindDesktopSettingsSync();
+  if (isTauriReady()) {
+    window.tauri_listen('wp-edit-mode', function (e) {
+      const d = e && e.payload ? e.payload : {};
+      if (d.active) enterEditorMode();
+      else exitEditorMode(!!d.cancel);
+    }).catch(function () {});
+  }
   updateManualModeClass(); document.body.classList.toggle('no-move', !interactive);
+});
+
+addEventListener('load', () => {
+  if (SETTINGS_MODE) return;
+  const saveBtn = document.getElementById('editSaveBtn');
+  if (saveBtn) saveBtn.addEventListener('click', () => finishEditor(true));
+  const cancelBtn = document.getElementById('editCancelBtn');
+  if (cancelBtn) cancelBtn.addEventListener('click', () => finishEditor(false));
+  const snapChip = document.getElementById('editSnapChip');
+  if (snapChip) snapChip.addEventListener('click', () => { if (EDIT_MODE) toggleSnapFromEditor(); });
+  const autoBtn = document.getElementById('editAutoBtn');
+  if (autoBtn) autoBtn.addEventListener('click', () => { if (EDIT_MODE) autoArrangeFromEditor(); });
+  const panel = document.getElementById('editPanel');
+  if (panel) {
+    let drag = null;
+    panel.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.target.closest('button, #editSnapChip')) return;
+      const r = panel.getBoundingClientRect();
+      if (!panel.style.left) { panel.style.left = r.left + 'px'; panel.style.top = r.top + 'px'; panel.style.bottom = 'auto'; panel.style.transform = 'none'; }
+      drag = { dx: e.clientX-r.left, dy: e.clientY-r.top };
+      panel.setPointerCapture(e.pointerId); panel.classList.add('ep-dragging');
+    });
+    panel.addEventListener('pointermove', e => {
+      if (!drag) return;
+      panel.style.left = Math.max(0, Math.min(innerWidth-panel.offsetWidth, e.clientX-drag.dx)) + 'px';
+      panel.style.top = Math.max(0, Math.min(innerHeight-panel.offsetHeight, e.clientY-drag.dy)) + 'px';
+    });
+    const endDrag = () => { drag = null; panel.classList.remove('ep-dragging'); };
+    panel.addEventListener('pointerup', endDrag); panel.addEventListener('pointercancel', endDrag);
+  }
+  document.addEventListener('keydown', (e) => {
+    if (!EDIT_MODE) return;
+    if (e.key === 'Escape') { e.preventDefault(); finishEditor(false); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); finishEditor(true); }
+  });
 });
 
 // === Interactive zones for the Rust mouse hook ===
@@ -3925,6 +6557,7 @@ addEventListener('load', async () => {
 // move/get selected without stutter. Coordinates are CSS pixels relative
 // the wallpaper window; Rust converts them into physical screen coords (MON_X + css*dpr).
 (function () {
+  if (SETTINGS_MODE) return;
   let lastKey = '';
   let pushing = false;
   function pushRects() {
@@ -3933,7 +6566,11 @@ addEventListener('load', async () => {
     setTimeout(() => { pushing = false; }, 30);
     try {
       if (!window.tauri_invoke) return;
-      const els = document.querySelectorAll('.win, .cp-popup, #ctxMenu.show');
+      // Normal desktop is display-only: only the editor makes windows
+      // interactive. Popups/context menus still get their own zones.
+      const els = EDIT_MODE
+        ? document.querySelectorAll('.win, .cp-popup, #ctxMenu.show, #editPanel')
+        : document.querySelectorAll('.win-terminal, .win-bt .bt-chart-wrap, .cp-popup, #ctxMenu.show');
       const parts = [];
       for (let i = 0; i < els.length; i++) {
         const r = els[i].getBoundingClientRect();
@@ -3953,7 +6590,7 @@ addEventListener('load', async () => {
       window.tauri_invoke('set_interactive_rects', { rects: parts, dpr: dpr });
     } catch (e) { /* wallpaper works without zones too: clicks just go to the desktop */ }
   }
-  setInterval(pushRects, 60);
+  setInterval(pushRects, 250);
   addEventListener('resize', pushRects);
   addEventListener('load', pushRects);
   document.addEventListener('DOMContentLoaded', pushRects);

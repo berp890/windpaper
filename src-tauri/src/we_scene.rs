@@ -41,6 +41,7 @@ pub struct WeSceneInfo {
     title: String,
     pkg_path: Option<String>,
     video_path: Option<String>,
+    web_path: Option<String>,
     project_path: Option<String>,
     preview_path: Option<String>,
 }
@@ -104,35 +105,122 @@ fn allow_asset_file(app: &tauri::AppHandle, path: &Path) {
     }
 }
 
+/// Web wallpapers load an HTML page that pulls its scripts/styles/images with
+/// relative paths, so the whole wallpaper folder must be readable by the asset
+/// protocol (otherwise the page loads but every subresource is blocked).
+fn allow_asset_dir(app: &tauri::AppHandle, dir: &Path) {
+    if let Ok(path) = dir.canonicalize() {
+        let _ = app.asset_protocol_scope().allow_directory(path, true);
+    }
+}
+
 fn build_info(app: &tauri::AppHandle, dir: &Path, kind: &str) -> Result<WeSceneInfo, String> {
     let project = read_project(dir);
     let project_path = dir.join("project.json");
 
     // A scene uses scene.pkg; a WE "video" wallpaper has no pkg and points at
-    // a plain video file in project.json ("file"). Both share project.json.
+    // a plain video file in project.json ("file"); a WE "web" wallpaper points
+    // at an HTML page. All share project.json. "application" (.exe) wallpapers
+    // cannot be embedded and are rejected with a clear message.
+    let proj_type = project
+        .as_ref()
+        .and_then(|p| project_str(p, "type"))
+        .unwrap_or("")
+        .to_lowercase();
+    if proj_type == "application" {
+        return Err(
+            "Wallpaper Engine application (.exe) wallpapers are not supported".into(),
+        );
+    }
     let pkg = dir.join("scene.pkg");
     let pkg = pkg.is_file().then_some(pkg);
-    let mut video = project
+    let declared = project
         .as_ref()
         .and_then(|p| project_str(p, "file"))
         .map(|file| dir.join(file))
         .filter(|path| path.is_file());
-    if pkg.is_none() && video.is_none() {
+    if let Some(d) = &declared {
+        if d.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false)
+        {
+            return Err(
+                "Wallpaper Engine application (.exe) wallpapers are not supported".into(),
+            );
+        }
+    }
+    let is_html = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| matches!(e.to_lowercase().as_str(), "html" | "htm"))
+            .unwrap_or(false)
+    };
+    let is_video = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                matches!(
+                    e.to_lowercase().as_str(),
+                    "mp4" | "webm" | "mov" | "m4v" | "mkv" | "avi"
+                )
+            })
+            .unwrap_or(false)
+    };
+    let mut web = declared
+        .as_ref()
+        .filter(|p| is_html(p))
+        .cloned()
+        .or_else(|| {
+            if proj_type == "web" {
+                ["index.html", "index.htm"]
+                    .iter()
+                    .map(|n| dir.join(n))
+                    .find(|p| p.is_file())
+            } else {
+                None
+            }
+        });
+    let _ = &mut web;
+    // Only real video files count: scene projects declare "file": "scene.json",
+    // which must never be handed to the <video> element.
+    let mut video = declared
+        .as_ref()
+        .filter(|p| is_video(p))
+        .cloned()
+        .filter(|_| proj_type != "web");
+    if pkg.is_none() && video.is_none() && web.is_none() {
         // Tolerate project.json without a usable "file" field: use the first
         // video in the folder (common when a zip was repacked by hand).
         video = find_video_file(dir);
     }
-    if pkg.is_none() && video.is_none() {
+    if pkg.is_none() && video.is_none() && web.is_none() {
+        if proj_type == "scene" || declared.is_some() {
+            return Err(
+                "scene.pkg was not found in the selected wallpaper folder (a scene project.json alone cannot be rendered — import the original Wallpaper Engine zip/folder with scene.pkg)"
+                    .into(),
+            );
+        }
         return Err(
-            "scene.pkg or a video file (project.json \"file\") was not found in the selected wallpaper"
+            "scene.pkg, an HTML page (web wallpaper) or a video file (project.json \"file\") was not found in the selected wallpaper"
                 .into(),
         );
     }
     if let Some(video) = &video {
         allow_asset_file(app, video);
     }
+    if let Some(web) = &web {
+        allow_asset_dir(app, dir);
+        allow_asset_file(app, web);
+    }
 
-    let scene_type = if pkg.is_some() { "scene" } else { "video" };
+    let scene_type = if pkg.is_some() {
+        "scene"
+    } else if web.is_some() {
+        "web"
+    } else {
+        "video"
+    };
     let fallback = dir
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -164,6 +252,7 @@ fn build_info(app: &tauri::AppHandle, dir: &Path, kind: &str) -> Result<WeSceneI
         title,
         pkg_path: pkg.map(|p| p.to_string_lossy().to_string()),
         video_path: video.map(|p| p.to_string_lossy().to_string()),
+        web_path: web.map(|p| p.to_string_lossy().to_string()),
         project_path: project_path
             .is_file()
             .then(|| project_path.to_string_lossy().to_string()),
@@ -280,7 +369,7 @@ pub fn import_we_scene(app: tauri::AppHandle, src_path: String) -> Result<WeScen
             return Ok(info);
         }
     }
-    Err("No Wallpaper Engine wallpaper found in the zip: expected scene.pkg or project.json with a video file".into())
+    Err("No Wallpaper Engine wallpaper found in the zip: expected scene.pkg or project.json with a video or HTML (web) file".into())
 }
 
 /// Delete an imported wallpaper copy from <config>/we-scenes. Only paths

@@ -1,7 +1,7 @@
 // Main module — commands for the JS side
 use serde_json;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -70,11 +70,60 @@ fn load_settings(app: AppHandle) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, state: serde_json::Value) -> Result<(), String> {
+fn save_settings(
+    app: AppHandle,
+    state: serde_json::Value,
+    source: Option<String>,
+) -> Result<(), String> {
     let path = settings_path(&app);
     let pretty =
         serde_json::to_string_pretty(&state).map_err(|e| format!("serialize error: {}", e))?;
     std::fs::write(&path, pretty).map_err(|e| format!("write error: {}", e))?;
+    // The settings window edits the same file while the desktop window keeps
+    // running. Both sides listen for this event and ignore their own writes, so
+    // a change made in one window is applied live in the other.
+    let _ = app.emit(
+        "wp-settings-changed",
+        serde_json::json!({
+            "source": source.unwrap_or_else(|| "main".to_string()),
+            "state": state,
+        }),
+    );
+    Ok(())
+}
+
+/// Merge a PARTIAL state into settings.json. Used by the control center so it
+/// never has to rewrite (and therefore never clobbers) fields it does not own,
+/// such as the saved desktop-window positions.
+#[tauri::command]
+fn save_settings_patch(app: AppHandle, patch: serde_json::Value) -> Result<(), String> {
+    let path = settings_path(&app);
+    let mut state = if path.exists() {
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    } else {
+        serde_json::json!({})
+    };
+    {
+        let dst = state
+            .as_object_mut()
+            .ok_or_else(|| "settings.json is not an object".to_string())?;
+        let src = patch
+            .as_object()
+            .ok_or_else(|| "settings patch is not an object".to_string())?;
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    let pretty =
+        serde_json::to_string_pretty(&state).map_err(|e| format!("serialize error: {}", e))?;
+    std::fs::write(&path, pretty).map_err(|e| format!("write error: {}", e))?;
+    let _ = app.emit(
+        "wp-settings-changed",
+        serde_json::json!({ "source": "settings", "patch": patch }),
+    );
     Ok(())
 }
 
@@ -1451,7 +1500,7 @@ mod win {
         // обязан стоять на паузе, сторож не будит его до «Показать»
         if HIDDEN_BY_USER.load(Ordering::SeqCst) {
             if !RENDER_PAUSED.swap(true, Ordering::SeqCst) {
-                let _ = app.emit("wp-occlusion", true);
+                let _ = app.emit_to("main", "wp-occlusion", true);
             }
             return;
         }
@@ -1463,14 +1512,14 @@ mod win {
                     eprintln!(
                         "[wallpaper] рабочий стол полностью закрыт — рендер обоев на паузе (GPU→0)"
                     );
-                    let _ = app.emit("wp-occlusion", true);
+                    let _ = app.emit_to("main", "wp-occlusion", true);
                 }
             }
         } else {
             COVERED_TICKS.store(0, Ordering::SeqCst);
             if RENDER_PAUSED.swap(false, Ordering::SeqCst) {
                 eprintln!("[wallpaper] рабочий стол снова виден — рендер обоев возобновлён");
-                let _ = app.emit("wp-occlusion", false);
+                let _ = app.emit_to("main", "wp-occlusion", false);
             }
         }
     }
@@ -1844,7 +1893,7 @@ mod win {
         refresh_wallpaper_spi();
         if was_paused {
             use tauri::Emitter;
-            let _ = app.emit("wp-occlusion", false);
+            let _ = app.emit_to("main", "wp-occlusion", false);
         }
     }
 
@@ -2736,7 +2785,7 @@ fn hide_main_window(app: &AppHandle) {
                 let _ = window.hide();
             }
             // Скрытое окно не жжет GPU: все JS-циклы стоят (__wpPaused)
-            let _ = app.emit("wp-occlusion", true);
+            let _ = app.emit_to("main", "wp-occlusion", true);
             return;
         }
         // Обычный режим: прячем окно как есть. HIDDEN_BY_USER не дает сторожу
@@ -2750,8 +2799,197 @@ fn hide_main_window(app: &AppHandle) {
         let _ = window.hide();
         // Скрытое окно не должно жечь GPU: ставим рендер на паузу (на JS
         // останавливаются все циклы отрисовки через __wpPaused)
-        let _ = app.emit("wp-occlusion", true);
+        let _ = app.emit_to("main", "wp-occlusion", true);
     }
+}
+
+/// The control center: a real second window that floats above both the normal
+/// desktop window and the wallpaper-embedded window. It loads the same
+/// index.html with #settings so it can reuse every background/preview helper
+/// (instead of duplicating the whole background engine).
+fn show_settings_window(app: &AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return;
+    }
+    let builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "settings",
+        tauri::WebviewUrl::App("index.html#settings".into()),
+    )
+    .title("windppaper · settings")
+    .inner_size(1040.0, 720.0)
+    .min_inner_size(820.0, 540.0)
+    .decorations(false)
+    .transparent(false)
+    .resizable(true)
+    .center();
+    if let Err(e) = builder.build() {
+        eprintln!("[settings] cannot create window: {}", e);
+    }
+}
+
+#[tauri::command]
+async fn open_settings_window(app: AppHandle) -> Result<(), String> {
+    show_settings_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn close_settings_window(app: AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn minimize_settings_window(app: AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.minimize();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn toggle_settings_maximize(app: AppHandle) -> Result<bool, String> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("settings") {
+        let maximized = w.is_maximized().unwrap_or(false);
+        if maximized {
+            let _ = w.unmaximize();
+        } else {
+            let _ = w.maximize();
+        }
+        return Ok(!maximized);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+fn start_settings_drag(app: AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("settings") {
+        w.start_dragging().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_wallpaper_mode() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        return Ok(win::WALLPAPER_ON.load(Ordering::SeqCst));
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
+// Remember enough about the wallpaper state to put the desktop back exactly
+// where it was after the layout editor closes.
+static EDIT_WAS_WALLPAPER: AtomicBool = AtomicBool::new(false);
+static EDIT_WALLPAPER_MONITOR: AtomicIsize = AtomicIsize::new(-1);
+
+#[tauri::command]
+fn enter_editor_mode(app: AppHandle) -> Result<bool, String> {
+    use tauri::Emitter;
+    let window = app
+        .get_webview_window("main")
+        .ok_or("main window not found")?;
+
+    #[cfg(windows)]
+    {
+        let was = win::WALLPAPER_ON.load(Ordering::SeqCst);
+        EDIT_WAS_WALLPAPER.store(was, Ordering::SeqCst);
+        EDIT_WALLPAPER_MONITOR.store(win::LAST_WALLPAPER_MONITOR.load(Ordering::SeqCst), Ordering::SeqCst);
+        if was {
+            win::WALLPAPER_ON.store(false, Ordering::SeqCst);
+            win::WATCHDOG_RUNNING.store(false, Ordering::SeqCst);
+            win::RETRY_EMBED.store(false, Ordering::SeqCst);
+            if let Ok(h) = window.hwnd() {
+                let h: win::Hwnd = h.0 as *mut core::ffi::c_void;
+                unsafe {
+                    win::detach_from_shell(h, false, &app);
+                    win::restore_window_style(h);
+                }
+                win::WALL_HWND.store(0, Ordering::SeqCst);
+                win::EMBED_PARENT.store(0, Ordering::SeqCst);
+            }
+        }
+        win::RENDER_PAUSED.store(false, Ordering::SeqCst);
+    }
+
+    // Cover a whole monitor: the desktop icons live behind this window, so the
+    // editor looks exactly like the desktop but with nothing clickable behind.
+    let _ = window.set_decorations(false);
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.set_resizable(false);
+    let _ = window.set_maximizable(false);
+    let _ = window.set_minimizable(false);
+    // True fullscreen also hides the taskbar, so the editor shows the
+    // wallpaper only — no desktop icons, no shell chrome.
+    let _ = window.set_fullscreen(true);
+    if let Ok(Some(mon)) = window.primary_monitor() {
+        let p = mon.position();
+        let s = mon.size();
+        let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+            x: p.x,
+            y: p.y,
+        }));
+        let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+            width: s.width,
+            height: s.height,
+        }));
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+    // Hide (do not close) the control center while the layout editor is active.
+    if let Some(settings) = app.get_webview_window("settings") {
+        let _ = settings.hide();
+    }
+    let _ = app.emit("wp-edit-mode", serde_json::json!({ "active": true }));
+    // The editor renders at full quality (like a normal window).
+    let _ = app.emit("wp-wallpaper", false);
+    Ok(true)
+}
+
+#[tauri::command]
+fn exit_editor_mode(app: AppHandle) -> Result<bool, String> {
+    use tauri::Emitter;
+    let _ = app.emit("wp-edit-mode", serde_json::json!({ "active": false }));
+
+    let window = app
+        .get_webview_window("main")
+        .ok_or("main window not found")?;
+    let _ = window.set_fullscreen(false);
+
+    let was_wallpaper = EDIT_WAS_WALLPAPER.swap(false, Ordering::SeqCst);
+    let monitor = EDIT_WALLPAPER_MONITOR.swap(-1, Ordering::SeqCst);
+    if was_wallpaper {
+        let mon = if monitor >= 0 { Some(monitor as usize) } else { None };
+        let result = set_as_wallpaper(app.clone(), mon);
+        // Bring the control center back after the editor closes.
+        show_settings_window(&app);
+        return result.map(|_| true);
+    }
+
+    let _ = window.set_decorations(true);
+    let _ = window.set_skip_taskbar(false);
+    let _ = window.set_resizable(true);
+    let _ = window.set_maximizable(true);
+    let _ = window.set_minimizable(true);
+    let _ = window.maximize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    show_settings_window(&app);
+    Ok(true)
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -2768,7 +3006,7 @@ fn show_main_window(app: &AppHandle) {
             let monitor = if mon < 0 { None } else { Some(mon as usize) };
             let _ = set_as_wallpaper(app.clone(), monitor);
             // Обои снова видны — снимаем паузу рендера
-            let _ = app.emit("wp-occlusion", false);
+            let _ = app.emit_to("main", "wp-occlusion", false);
             return;
         }
         // В режиме обоев (не скрывался) показывать нечего: окно — часть стола
@@ -2781,10 +3019,491 @@ fn show_main_window(app: &AppHandle) {
     let _ = app;
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
-        let _ = app.emit("wp-occlusion", false);
+        let _ = app.emit_to("main", "wp-occlusion", false);
         // Фокус забираем: окно — обычное приложение поверх стола
         let _ = window.set_focus();
     }
+}
+
+// ===== Named configs, export / import =====
+fn config_dir_of(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).ok();
+    Ok(dir)
+}
+fn named_configs_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = config_dir_of(app)?.join("configs");
+    std::fs::create_dir_all(&dir).ok();
+    Ok(dir)
+}
+fn clean_cfg_name(name: &str) -> String {
+    sanitize_bg_name(name)
+}
+fn read_json_file(path: &std::path::Path) -> Option<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+}
+fn downloads_dir(app: &AppHandle) -> std::path::PathBuf {
+    if let Ok(d) = app.path().download_dir() {
+        if d.is_dir() {
+            return d;
+        }
+    }
+    if let Ok(h) = app.path().home_dir() {
+        let d = h.join("Downloads");
+        if d.is_dir() {
+            return d;
+        }
+        return h;
+    }
+    config_dir_of(app).unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+fn unique_file_path(dir: &std::path::Path, stem: &str, ext: &str) -> std::path::PathBuf {
+    let mut p = dir.join(format!("{}.{}", stem, ext));
+    let mut i = 2;
+    while p.exists() {
+        p = dir.join(format!("{}-{}.{}", stem, i, ext));
+        i += 1;
+    }
+    p
+}
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst).map_err(|e| format!("mkdir {}: {}", dst.display(), e))?;
+    for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if from.is_file() {
+            std::fs::copy(&from, &to)
+                .map_err(|e| format!("copy {}: {}", from.display(), e))?;
+        }
+    }
+    Ok(())
+}
+fn zip_add_dir(
+    zip: &mut zip::ZipWriter<std::fs::File>,
+    _base: &std::path::Path,
+    dir: &std::path::Path,
+    prefix: &str,
+) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{}", prefix.trim_end_matches('/'), name)
+        };
+        if path.is_dir() {
+            zip_add_dir(zip, _base, &path, &rel)?;
+        } else if path.is_file() {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let text_like = matches!(
+                ext.as_str(),
+                "json" | "txt" | "html" | "htm" | "js" | "css" | "svg" | "xml" | "md"
+            );
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(if text_like {
+                    zip::CompressionMethod::Deflated
+                } else {
+                    zip::CompressionMethod::Stored
+                });
+            zip.start_file(rel, opts)
+                .map_err(|e| format!("zip entry: {}", e))?;
+            let mut f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut f, zip).map_err(|e| format!("zip write: {}", e))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn list_named_configs(app: AppHandle) -> Result<Vec<String>, String> {
+    let dir = named_configs_dir(&app)?;
+    let mut names = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("json") {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    names.push(stem.to_string());
+                }
+            }
+        }
+    }
+    names.sort_by_key(|n| n.to_lowercase());
+    Ok(names)
+}
+
+/// Save a named snapshot. `patch` carries the settings-window state; fields the
+/// settings window does not own (desktop window positions) come from the
+/// current settings.json, so a saved config restores the layout as well.
+#[tauri::command]
+fn save_named_config(app: AppHandle, name: String, patch: serde_json::Value) -> Result<String, String> {
+    let clean = clean_cfg_name(&name);
+    if clean.is_empty() {
+        return Err("Config name is empty".into());
+    }
+    let cur_path = settings_path(&app);
+    let mut state = read_json_file(&cur_path).unwrap_or_else(|| serde_json::json!({}));
+    if let (Some(dst), Some(src)) = (state.as_object_mut(), patch.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    let path = named_configs_dir(&app)?.join(format!("{}.json", clean));
+    let pretty = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
+    std::fs::write(&path, pretty).map_err(|e| format!("write config: {}", e))?;
+    Ok(clean)
+}
+
+#[tauri::command]
+fn delete_named_config(app: AppHandle, name: String) -> Result<(), String> {
+    let clean = clean_cfg_name(&name);
+    let path = named_configs_dir(&app)?.join(format!("{}.json", clean));
+    if path.is_file() {
+        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn load_named_config(app: AppHandle, name: String) -> Result<serde_json::Value, String> {
+    use tauri::Emitter;
+    let clean = clean_cfg_name(&name);
+    let path = named_configs_dir(&app)?.join(format!("{}.json", clean));
+    let state = read_json_file(&path).ok_or_else(|| "Config not found".to_string())?;
+    let pretty = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
+    std::fs::write(settings_path(&app), pretty).map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "wp-settings-changed",
+        serde_json::json!({ "source": "config", "state": state }),
+    );
+    Ok(state)
+}
+
+/// Export a single config as a JSON file into Downloads. Returns the file path.
+/// `name` = saved config to export; when `config` (current state) is passed the
+/// current settings.json (including window positions) is merged in.
+#[tauri::command]
+fn export_config_json(
+    app: AppHandle,
+    name: Option<String>,
+    config: Option<serde_json::Value>,
+) -> Result<String, String> {
+    let (file_stem, state) = if let Some(n) = name.clone() {
+        let clean = clean_cfg_name(&n);
+        let path = named_configs_dir(&app)?.join(format!("{}.json", clean));
+        let mut s = read_json_file(&path).ok_or_else(|| "Config not found".to_string())?;
+        if let Some(patch) = config.as_ref().and_then(|v| v.as_object()) {
+            if let Some(dst) = s.as_object_mut() {
+                for (k, v) in patch {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        (clean, s)
+    } else {
+        let cur_path = settings_path(&app);
+        let mut s = read_json_file(&cur_path).unwrap_or_else(|| serde_json::json!({}));
+        if let Some(patch) = config.as_ref().and_then(|v| v.as_object()) {
+            if let Some(dst) = s.as_object_mut() {
+                for (k, v) in patch {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        ("current".to_string(), s)
+    };
+    let dir = downloads_dir(&app);
+    let path = unique_file_path(&dir, &format!("{}-windpaper-config", file_stem), "json");
+    let pretty = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
+    std::fs::write(&path, pretty).map_err(|e| format!("write export: {}", e))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[derive(serde::Serialize)]
+struct ImportedState {
+    path: String,
+    state: serde_json::Value,
+}
+
+#[tauri::command]
+async fn import_config_json(app: AppHandle) -> Result<Option<ImportedState>, String> {
+    use tauri::Emitter;
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("Load Windpaper config")
+        .add_filter("Windpaper config (*.json)", &["json"])
+        .pick_file()
+        .await;
+    let Some(file) = picked else { return Ok(None) };
+    let src = file.path().to_path_buf();
+    let state = read_json_file(&src).ok_or_else(|| "Not a valid config JSON".to_string())?;
+    if !state.is_object() {
+        return Err("Config file must contain a JSON object".into());
+    }
+    let pretty = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
+    std::fs::write(settings_path(&app), pretty).map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "wp-settings-changed",
+        serde_json::json!({ "source": "config", "state": state }),
+    );
+    Ok(Some(ImportedState {
+        path: src.to_string_lossy().to_string(),
+        state,
+    }))
+}
+
+/// Full backup: all named configs, current settings, custom backgrounds and
+/// imported Wallpaper Engine wallpapers packed into one ZIP in Downloads.
+#[tauri::command]
+async fn export_all_zip(app: AppHandle) -> Result<String, String> {
+    let dir = downloads_dir(&app);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let path = unique_file_path(&dir, &format!("windpaper-backup-{}", now), "zip");
+    let a = app.clone();
+    let target = path.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let cfg = config_dir_of(&a)?;
+        let file = std::fs::File::create(&target).map_err(|e| format!("create zip: {}", e))?;
+        let mut zip = zip::ZipWriter::new(file);
+        // current settings
+        let sp = settings_path(&a);
+        if sp.is_file() {
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zip.start_file("settings.json", opts).map_err(|e| e.to_string())?;
+            let mut f = std::fs::File::open(&sp).map_err(|e| e.to_string())?;
+            std::io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+        }
+        zip_add_dir(&mut zip, &cfg, &cfg.join("configs"), "configs")?;
+        zip_add_dir(&mut zip, &cfg, &cfg.join("backgrounds"), "backgrounds")?;
+        zip_add_dir(&mut zip, &cfg, &cfg.join("we-scenes"), "we-scenes")?;
+        zip.finish().map_err(|e| format!("finish zip: {}", e))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(path.to_string_lossy().to_string())
+}
+
+fn extract_zip_to(zip_path: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    let file = std::fs::File::open(zip_path).map_err(|e| format!("open zip: {}", e))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("not a zip: {}", e))?;
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let out = dest.join(&rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).ok();
+        } else {
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent).ok();
+            }
+            let mut f = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut f).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn find_dir_by_name(
+    root: &std::path::Path,
+    wanted: &str,
+    depth: usize,
+) -> Option<std::path::PathBuf> {
+    if !root.is_dir() || depth == 0 {
+        return None;
+    }
+    let rd = std::fs::read_dir(root).ok()?;
+    let mut subdirs = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if e.file_name().to_string_lossy() == wanted {
+                return Some(p);
+            }
+            subdirs.push(p);
+        }
+    }
+    for d in subdirs {
+        if let Some(found) = find_dir_by_name(&d, wanted, depth - 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn rebase_imported_state(state: &mut serde_json::Value, cfg: &std::path::Path) {
+    let bgs_root = cfg.join("backgrounds");
+    let we_root = cfg.join("we-scenes");
+    let mut dropped: Vec<String> = Vec::new();
+    if let Some(arr) = state.get_mut("customBgs").and_then(|v| v.as_array_mut()) {
+        for b in arr.iter_mut() {
+            let kind = b.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if kind == "we" {
+                let old = b.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let folder = std::path::Path::new(&old)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let mut found = None;
+                if !folder.is_empty() {
+                    if let Some(p) = find_dir_by_name(&we_root, &folder, 3) {
+                        found = Some(p);
+                    } else if let Some(name) = b.get("name").and_then(|v| v.as_str()) {
+                        if !name.is_empty() {
+                            found = find_dir_by_name(&we_root, name, 3);
+                        }
+                    }
+                }
+                if let Some(p) = found {
+                    if let Some(o) = b.as_object_mut() {
+                        o.insert(
+                            "path".into(),
+                            serde_json::Value::String(p.to_string_lossy().to_string()),
+                        );
+                    }
+                } else if let Some(name) = b.get("name").and_then(|v| v.as_str()) {
+                    dropped.push(format!("custom:{}", name));
+                }
+            } else {
+                let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let file = b.get("file").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let mut new_name: Option<String> = None;
+                if !name.is_empty() && !file.is_empty() && bgs_root.join(&name).join(&file).is_file() {
+                    new_name = Some(name.clone());
+                } else if !file.is_empty() {
+                    if let Ok(rd) = std::fs::read_dir(&bgs_root) {
+                        for e in rd.flatten() {
+                            if e.path().is_dir() && e.path().join(&file).is_file() {
+                                new_name = Some(e.file_name().to_string_lossy().to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(nn) = new_name {
+                    if let Some(o) = b.as_object_mut() {
+                        o.insert("name".into(), serde_json::Value::String(nn));
+                    }
+                } else if !name.is_empty() {
+                    dropped.push(format!("custom:{}", name));
+                }
+            }
+        }
+        arr.retain(|b| {
+            let kind = b.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            if kind == "we" {
+                if let Some(p) = b.get("path").and_then(|v| v.as_str()) {
+                    return std::path::Path::new(p).is_dir();
+                }
+                false
+            } else {
+                let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let file = b.get("file").and_then(|v| v.as_str()).unwrap_or("");
+                !name.is_empty() && !file.is_empty() && bgs_root.join(name).join(file).is_file()
+            }
+        });
+    }
+    if let Some(mode) = state.get("bgMode").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+        if let Some(n) = mode.strip_prefix("custom:") {
+            let still = state
+                .get("customBgs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter().any(|b| {
+                        b.get("name").and_then(|v| v.as_str()) == Some(n)
+                    })
+                })
+                .unwrap_or(false);
+            if !still {
+                state["bgMode"] = serde_json::json!("smoke");
+            }
+        }
+    }
+}
+
+/// Import a full backup ZIP: copies wallpapers + configs into appdata, fixes
+/// wallpaper paths, writes settings.json and returns the new state.
+#[tauri::command]
+async fn import_all_zip(app: AppHandle) -> Result<Option<ImportedState>, String> {
+    use tauri::Emitter;
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("Import Windpaper backup")
+        .add_filter("Windpaper backup (*.zip)", &["zip"])
+        .pick_file()
+        .await;
+    let Some(file) = picked else { return Ok(None) };
+    let src = file.path().to_path_buf();
+    let src_for_job = src.clone();
+    let a = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let cfg = config_dir_of(&a)?;
+        let tmp = cfg.join(".import-tmp");
+        if tmp.exists() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        extract_zip_to(&src_for_job, &tmp)?;
+        // The archive may have a single wrapping folder.
+        let root = if tmp.join("settings.json").is_file() {
+            tmp.clone()
+        } else {
+            let mut found = tmp.clone();
+            if let Ok(rd) = std::fs::read_dir(&tmp) {
+                for e in rd.flatten() {
+                    if e.path().is_dir() && e.path().join("settings.json").is_file() {
+                        found = e.path();
+                        break;
+                    }
+                }
+            }
+            found
+        };
+        copy_dir_recursive(&root.join("backgrounds"), &cfg.join("backgrounds"))?;
+        copy_dir_recursive(&root.join("we-scenes"), &cfg.join("we-scenes"))?;
+        copy_dir_recursive(&root.join("configs"), &cfg.join("configs"))?;
+        let mut state = read_json_file(&root.join("settings.json"))
+            .ok_or_else(|| "Backup has no settings.json".to_string())?;
+        rebase_imported_state(&mut state, &cfg);
+        let pretty = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
+        std::fs::write(settings_path(&a), pretty).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(state)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit(
+        "wp-settings-changed",
+        serde_json::json!({ "source": "config", "state": result }),
+    );
+    Ok(Some(ImportedState {
+        path: src.to_string_lossy().to_string(),
+        state: result,
+    }))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -2828,10 +3547,13 @@ pub fn run() {
         ))
         .setup(|app| {
             // === Tray иконка ===
-            let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
+            let settings_item =
+                MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show", "Show desktop", true, None::<&str>)?;
             let hide_item = MenuItem::with_id(app, "hide", "Hide", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &hide_item, &quit_item])?;
+            let menu =
+                Menu::with_items(app, &[&settings_item, &show_item, &hide_item, &quit_item])?;
 
             let _tray = TrayIconBuilder::with_id("main-tray")
                 // Отдельная tight-иконка для трея: арт вписан в квадрат
@@ -2847,6 +3569,14 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| {
                     match event.id().as_ref() {
+                        "settings" => {
+                            // Creating a webview from the event-loop thread
+                            // would block the loop; do it on the async runtime.
+                            let app = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                show_settings_window(&app);
+                            });
+                        }
                         "show" => {
                             show_main_window(app);
                         }
@@ -2870,9 +3600,9 @@ pub fn run() {
                                     }
                                 }
                             }
-                            // При выходе сбрасываем «режим обоев» — после
-                            // запуска приложение должно открыться обычным окном
-                            persist_wallpaper_mode(app, false, None);
+                            // Wallpaper mode is the normal state now, so keep the
+                            // saved monitor for the next launch (auto-start always
+                            // embeds the app back into the desktop).
                             app.exit(0);
                         }
                         _ => {}
@@ -2916,17 +3646,22 @@ pub fn run() {
                 }
             }
 
-            // Восстановление режима обоев после перезапуска ПК/автозапуска:
-            // если приложение работало в режиме обоев в момент выключения —
-            // включаем его снова (на сохраненном мониторе). Даём окну и shell
-            // 1.5с на старт, чтобы встраивание не попало в пустой WorkerW.
+            // Wallpaper-first startup: the app always goes straight to the
+            // desktop — no "set as wallpaper" button needed. The main window is
+            // created hidden (tauri.conf.json) so nothing flashes on screen
+            // while the WorkerW host is being prepared.
             let restore_app = app.handle().clone();
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(1500));
-                let (was_wallpaper, monitor) = saved_wallpaper_mode(&restore_app);
-                if was_wallpaper {
-                    eprintln!("[wallpaper] в настройках включен режим обоев — восстанавливаю после старта");
-                    let _ = set_as_wallpaper(restore_app, monitor);
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                let (_was_wallpaper, monitor) = saved_wallpaper_mode(&restore_app);
+                eprintln!("[wallpaper] авто-запуск в режиме обоев");
+                if let Err(e) = set_as_wallpaper(restore_app.clone(), monitor) {
+                    // Never leave the user with an invisible app: if embedding
+                    // fails, fall back to a normal window.
+                    eprintln!("[wallpaper] авто-встраивание не удалось: {}", e);
+                    if let Some(w) = restore_app.get_webview_window("main") {
+                        let _ = w.show();
+                    }
                 }
             });
 
@@ -2960,6 +3695,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_settings,
             save_settings,
+            save_settings_patch,
+            open_settings_window,
+            close_settings_window,
+            minimize_settings_window,
+            toggle_settings_maximize,
+            start_settings_drag,
+            get_wallpaper_mode,
+            enter_editor_mode,
+            exit_editor_mode,
             term_start,
             term_write,
             term_kill,
@@ -2987,6 +3731,14 @@ pub fn run() {
             we_scene::read_we_scene_project,
             we_scene::read_we_scene_preview,
             we_scene::we_scene_host_path,
+            list_named_configs,
+            save_named_config,
+            delete_named_config,
+            load_named_config,
+            export_config_json,
+            import_config_json,
+            export_all_zip,
+            import_all_zip,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
